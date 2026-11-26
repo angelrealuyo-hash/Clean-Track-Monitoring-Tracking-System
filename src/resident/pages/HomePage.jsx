@@ -19,7 +19,6 @@ import { useTruckForResident } from '../components/useTruckForResident.js'
 import CollectionFeedbackCard from '../components/CollectionFeedbackCard.jsx'
 import { notificationsForResident } from '../../store/selectors.js'
 import { formatDateTime } from '../../utils/format.js'
-import { scheduleLabel } from '../../data/schedule.js'
 import Avatar from '../../components/Avatar.jsx'
 import './ResidentPages.css'
 
@@ -81,12 +80,18 @@ export default function HomePage() {
           <p className="res-gap">
             {t.todayException
               ? `No pickup today: ${t.todayException.reason}. `
-              : `No pickup today (${t.today}). Pickup days are ${scheduleLabel}. `}
+              : `No pickup today (${t.today}). Pickup days are ${t.daysLabel}. `}
             <Link to="/resident/schedule">See the pickup days</Link>.
           </p>
         )}
       </section>
 
+      {!resident.routeId && (t.data.routeOptions ?? []).length > 0 && (
+        <Link to="/resident/profile#route" className="m-card res-route-prompt">
+          <strong>Choose your collection route</strong>
+          <span className="m-muted">So your pickup days, truck and alerts match your street.</span>
+        </Link>
+      )}
       {t.collectionToday && <CollectionFeedbackCard resident={resident} />}
 
       <section className="m-card m-card--flush" aria-label="Truck location">

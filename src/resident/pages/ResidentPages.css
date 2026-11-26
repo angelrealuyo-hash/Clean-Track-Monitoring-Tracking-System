@@ -392,3 +392,12 @@ button.res-inline-link {
   display: flex;
   gap: 16px;
 }
+
+/* Home: prompt to choose a collection route. */
+.res-route-prompt {
+  display: grid;
+  gap: 4px;
+  color: inherit;
+  text-decoration: none;
+  border-left: 3px solid var(--ct-green-700);
+}

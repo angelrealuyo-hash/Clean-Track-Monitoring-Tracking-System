@@ -3,7 +3,8 @@ import { useTracking } from '../../tracking/trackingContext.js'
 import { useResident } from '../../auth/useAccount.js'
 import { truckDistanceToPurok } from '../../store/selectors.js'
 import { todayISO, todayName } from '../../utils/format.js'
-import { isResidentPickupDate, pickupCancelledBy } from '../data/phHolidays.js'
+import { pickupCancelledBy } from '../data/phHolidays.js'
+import { collectionsOn, routeDaysLabel } from '../../store/fleet.js'
 
 // Where the (simulated) truck is relative to the signed-in resident's purok,
 // as words and a badge colour. Shared by Home and Track Truck.
@@ -12,10 +13,13 @@ export function useTruckForResident() {
   const tracking = useTracking()
   const resident = useResident()
   const today = todayName()
-  const todaysRun = data.weeklySchedule.find((d) => d.day === today)
-  // Official pickup days only (Mon/Wed/Fri), not on holidays.
-  const collectionToday = Boolean(todaysRun) && isResidentPickupDate(todayISO(), data.scheduleExceptions)
+  // Today's pickup on the resident's route (its own schedules, else the
+  // barangay-wide days); official holidays and suspensions cancel it.
+  const todays = collectionsOn(data, data.route, todayISO())
+  const todaysRun = todays.length ? { window: todays.map((c) => (c.label ? `${c.label} ${c.window}` : c.window)).join(' · ') } : null
   const todayException = pickupCancelledBy(todayISO(), data.scheduleExceptions)
+  const collectionToday = todays.length > 0 && !todayException
+  const daysLabel = routeDaysLabel(data.route)
   const distance = resident ? truckDistanceToPurok(tracking.route, tracking.state, resident.purok) : { state: 'none' }
   const paused = tracking.state.status === 'paused'
 
@@ -48,5 +52,5 @@ export function useTruckForResident() {
     tone = n <= 2 ? 'green' : 'amber'
   }
 
-  return { ...tracking, data, resident, distance, label, tone, todaysRun, collectionToday, todayException, today }
+  return { ...tracking, data, resident, distance, label, tone, todaysRun, collectionToday, todayException, today, daysLabel }
 }

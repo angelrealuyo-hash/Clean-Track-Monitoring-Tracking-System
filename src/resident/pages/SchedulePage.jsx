@@ -6,7 +6,8 @@ import ToggleRow from '../../components/ToggleRow.jsx'
 import { useData } from '../../store/dataContext.js'
 import { useResident } from '../../auth/useAccount.js'
 import { barangay } from '../../data/barangay.js'
-import { dayOfDate, exceptionLabel, scheduleLabel } from '../../data/schedule.js'
+import { dayOfDate, exceptionLabel } from '../../data/schedule.js'
+import { collectionsOn, isRouteCollectionDate, routeDaysLabel } from '../../store/fleet.js'
 import { calendarLegend, dayStatus } from '../../data/calendarStatus.js'
 import { feedbackReasonLabel } from '../../data/collectionFeedback.js'
 import { holidayTypes, holidaysListedFor } from '../data/phHolidays.js'
@@ -44,6 +45,8 @@ export default function SchedulePage() {
     feedback: data.collectionFeedback ?? [],
     checkDates,
     since: resident.createdAt ? manilaDateISO(resident.createdAt) : '',
+    // Pickup days of the resident's route (its own schedules, else Mon/Wed/Fri).
+    collects: (d) => isRouteCollectionDate(data, data.route, d),
   }
 
   // Calendar cells: blanks before the 1st, then each day of the month.
@@ -58,7 +61,8 @@ export default function SchedulePage() {
   }
 
   const sel = dayStatus(selected, ctx)
-  const pickupWindow = data.weeklySchedule.find((d) => d.day === dayOfDate(selected))?.window
+  const pickupWindow = collectionsOn(data, data.route, selected).map((c) => (c.label ? `${c.label} ${c.window}` : c.window)).join(' · ')
+  const scheduleLabel = routeDaysLabel(data.route)
 
   function setReminders(value) {
     dispatch({ type: 'resident/update', payload: { id: resident.id, patch: { prefs: { ...resident.prefs, scheduleReminders: value } } } })
