@@ -12,7 +12,7 @@
 // that truck.
 import { currentRun } from './dataReducer.js'
 import { notificationsForResident } from './selectors.js'
-import { primaryTruckId, rosterTruckOfDriver, routeOfTruck, routesOf, sessionOf, truckById, truckForResident, truckOfDriver, withLegacy, withoutLegacy } from './fleet.js'
+import { primaryTruckId, residentRouteId, rosterTruckOfDriver, routeOfTruck, routesOf, sessionOf, truckById, truckForResident, truckOfDriver, withLegacy, withoutLegacy } from './fleet.js'
 
 export const userKeyOf = (user) => (user.role === 'admin' ? 'ADMIN' : user.refId)
 
@@ -119,7 +119,8 @@ export function viewFor(full, user) {
     collectionFeedback: (state.collectionFeedback ?? []).filter((f) => f.residentId === user.refId),
     driverIssues: [],
     crew: [],
-    notifications: withReadState(notificationsForResident(state.notifications, resident), key),
+    // Route messages only for their route (chosen, else the one serving their purok).
+    notifications: withReadState(notificationsForResident(state.notifications, resident, residentRouteId(state, resident)), key),
     broadcasts: [],
   })
 }

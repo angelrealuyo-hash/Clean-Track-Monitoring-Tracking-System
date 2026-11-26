@@ -689,6 +689,17 @@ try {
     await a.waitForTimeout(500)
     check('B8 ... and can clear it again', (await maria()).routeId === null)
     await a.screenshot({ path: join(OUT, 'admin-residents.png'), fullPage: true })
+    // Reports: filter by route; resident reports by route; broadcast to a route.
+    await nav('Reports & Analytics')
+    await a.getByRole('combobox', { name: 'Filter by route' }).selectOption({ label: 'E2E Route Two' })
+    check('A1 Reports & Analytics filters by route (no runs on the new route yet)', await seen(a.locator('.analytics-source', { hasText: '0 runs' })))
+    await a.getByRole('button', { name: 'Clear filters' }).click()
+    await nav('Resident Reports')
+    check('A2 Resident Reports can be filtered by route', (await a.getByRole('combobox', { name: 'Filter by route' }).locator('option', { hasText: 'E2E Route Two' }).count()) === 1)
+    await nav('Notifications')
+    await a.getByRole('button', { name: /Broadcast|Notify/ }).first().click()
+    check('A3 A broadcast can go to one route', (await a.locator('#b-zone option', { hasText: 'Route: E2E Route Two' }).count()) === 1)
+    await a.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
   })
 
   await step('Responsive and no bin wording', async () => {

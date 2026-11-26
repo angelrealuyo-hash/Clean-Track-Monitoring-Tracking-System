@@ -875,15 +875,24 @@ export function prepareAction(state, user, action) {
         userKey: userKeyOf(user),
       })
     case 'broadcast/add': {
-      const zone = oneOf(p.zone, ['All Puroks', ...barangay.puroks], 'Recipient zone')
+      // Recipients: everyone, one purok, or one route's residents ('route:RT-02').
+      let zone
+      let routeId = null
+      if (typeof p.zone === 'string' && p.zone.startsWith('route:')) {
+        const route = routeById(state, p.zone.slice(6))
+        if (!route) fail('That route does not exist.', 404)
+        routeId = route.id
+        zone = route.name
+      } else zone = oneOf(p.zone, ['All Puroks', ...barangay.puroks], 'Recipient zone')
       const wantsEmail = Array.isArray(p.channels) && p.channels.includes('Email')
       const payload = {
         zone,
+        ...(routeId ? { routeId } : {}),
         subject: str(p.subject, 'Subject', { min: 4, max: 80 }),
         message: str(p.message, 'Message', { min: 10, max: 300 }),
         channels: wantsEmail ? ['App', 'Email'] : ['App'],
       }
-      if (wantsEmail) effects.push({ type: 'emailBroadcast' })
+      if (wantsEmail) effects.push({ type: 'emailBroadcast', routeId })
       return out(payload)
     }
 

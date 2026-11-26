@@ -29,7 +29,8 @@ import { currentRun, getCollectionSummary, getStopStatus, stopStatusMeta } from 
 import { isCollectionStop, SIMULATION_LABEL } from '../../services/trackingSimulation.js'
 import { downloadCsv } from '../../utils/csv.js'
 import { formatDateTime, formatStamp, formatTime, manilaDateISO, todayISO } from '../../utils/format.js'
-import { exceptionOn, isPickupDate, scheduleLabel } from '../../data/schedule.js'
+import { exceptionOn } from '../../data/schedule.js'
+import { isRouteCollectionDate, routeDaysLabel } from '../../store/fleet.js'
 import '../components/AdminPage.css'
 import './CollectionMonitoringPage.css'
 
@@ -108,7 +109,7 @@ export default function CollectionMonitoringPage() {
       <PageHeader
         title="Collection Monitoring"
         badge="Today"
-        subtitle="Pickup points on today's route. Results are recorded by the driver (or here by the office)."
+        subtitle={`${data.truck.id} · ${data.route.name}: pickup points on today's route. Results are recorded by the driver (or here by the office). Choose another truck in the top bar.`}
         actions={
           <>
             <button type="button" className="ct-btn ct-btn--secondary" onClick={exportLog}>
@@ -144,9 +145,9 @@ export default function CollectionMonitoringPage() {
           </span>
         ) : (
           <span>
-            {isPickupDate(todayISO(), data.scheduleExceptions)
+            {(isRouteCollectionDate(data, data.route, todayISO()) && !exceptionOn(todayISO(), data.scheduleExceptions))
               ? 'No collection run yet today. It starts when the driver taps Start Route (or when you record a stop here).'
-              : `No regular collection today (${exceptionOn(todayISO(), data.scheduleExceptions)?.reason ?? `official days: ${scheduleLabel}`}). A stop you record here is saved as a special collection.`}
+              : `No regular collection today (${exceptionOn(todayISO(), data.scheduleExceptions)?.reason ?? `${data.route.name} collects on ${routeDaysLabel(data.route)}`}). A stop you record here is saved as a special collection.`}
           </span>
         )}
       </div>

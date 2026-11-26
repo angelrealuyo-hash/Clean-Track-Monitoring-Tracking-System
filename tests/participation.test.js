@@ -255,7 +255,7 @@ test('Pick Up Check notification: once per pickup day; answering marks it read',
   await send(adm, 'schedule/update', { day: todayName(), patch: { window: '12:00 AM - 11:00 PM' } })
   api.service.tick()
   api.service.tick()
-  const key = `pickup-check-${todayISO()}`
+  const key = `pickup-check-${todayISO()}-RT-01` // one check per route per day
   assert.equal(api.db.prepare('SELECT count(*) n FROM notifications WHERE key = ?').get(key).n, 1)
   // Maria already answered today (earlier test), so the server marks it read after her next answer.
   await send(res, 'feedback/submit', { willDispose: true })

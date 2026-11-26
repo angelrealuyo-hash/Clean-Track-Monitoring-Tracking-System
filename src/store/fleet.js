@@ -146,6 +146,16 @@ export function truckForResident(state, resident) {
   return truckForPurok(state, resident.purok)
 }
 
+/**
+ * The route whose messages a resident receives: the route they chose; not
+ * chosen yet, the route of the truck serving their purok. null = none.
+ */
+export function residentRouteId(state, resident) {
+  if (!resident) return null
+  if (resident.routeId) return resident.routeId
+  return truckForPurok(state, resident.purok)?.routeId ?? null
+}
+
 /** Everything recorded for one route (office views and future route screens). */
 export function routeRecords(state, routeId) {
   return {

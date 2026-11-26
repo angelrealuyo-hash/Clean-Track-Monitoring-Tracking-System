@@ -585,7 +585,7 @@ function reduce(state, action) {
         ...next,
         collectionFeedback: [record, ...list.filter((f) => f.id !== id)],
         // Answered: the day's "Pick Up Check" message no longer shows as new.
-        notifications: next.notifications.map((n) => (n.key === `pickup-check-${p.date}` ? markReadBy(n, p.residentId) : n)),
+        notifications: next.notifications.map((n) => (n.key?.startsWith(`pickup-check-${p.date}`) ? markReadBy(n, p.residentId) : n)),
       }
     }
 
@@ -657,6 +657,7 @@ function reduce(state, action) {
           title: p.subject,
           body: p.message,
           zone: p.zone,
+          ...(p.routeId ? { routeId: p.routeId } : {}),
           kind: 'advisory',
         }),
       }

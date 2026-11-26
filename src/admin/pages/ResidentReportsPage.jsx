@@ -13,6 +13,7 @@ import { useToast } from '../../components/toast/toastContext.js'
 import { reportCategories } from '../../data/reports.js'
 import { reportStatusMeta } from '../../store/selectors.js'
 import { formatDateTime } from '../../utils/format.js'
+import { routeById } from '../../store/fleet.js'
 import '../components/AdminPage.css'
 import './ResidentReportsPage.css'
 
@@ -28,6 +29,7 @@ export default function ResidentReportsPage() {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('all')
   const [category, setCategory] = useState('all')
+  const [routeFilter, setRouteFilter] = useState('all') // 'all' | 'none' | routeId
   const selectedId = params.get('id') ?? reports.find((r) => r.status !== 'resolved')?.id ?? reports[0]?.id
   const select = (id) => setParams(id ? { id } : {}, { replace: true })
   const [viewPhoto, setViewPhoto] = useState(null) // report whose photo is open in the large view
@@ -37,6 +39,7 @@ export default function ResidentReportsPage() {
     (r) =>
       (status === 'all' || r.status === status) &&
       (category === 'all' || r.category === category) &&
+      (routeFilter === 'all' || (routeFilter === 'none' ? !r.routeId : r.routeId === routeFilter)) &&
       (!q || [r.id, r.location, r.residentName, r.description].some((v) => v?.toLowerCase().includes(q))),
   )
   const selected = reports.find((r) => r.id === selectedId) ?? null
@@ -75,6 +78,15 @@ export default function ResidentReportsPage() {
               {Object.entries(reportStatusMeta).map(([v, m]) => (
                 <option key={v} value={v}>
                   {m.label}
+                </option>
+              ))}
+            </select>
+            <select className="ct-input" aria-label="Filter by route" value={routeFilter} onChange={(e) => setRouteFilter(e.target.value)}>
+              <option value="all">All routes</option>
+              <option value="none">No route</option>
+              {(data.routes ?? []).map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
                 </option>
               ))}
             </select>
@@ -156,6 +168,18 @@ export default function ResidentReportsPage() {
                 <small>Location</small>
                 <p>
                   <MapPin size={13} /> <strong>{selected.location}</strong>
+                </p>
+              </div>
+              <div>
+                <small>Route · Truck · Trip</small>
+                <p>
+                  {selected.routeId ? (
+                    <strong>
+                      {routeById(data, selected.routeId)?.name ?? selected.routeId} · {selected.truckId ?? 'no truck'} · {selected.runId ?? 'no trip that day'}
+                    </strong>
+                  ) : (
+                    <em>Resident has not chosen a route</em>
+                  )}
                 </p>
               </div>
               <div>

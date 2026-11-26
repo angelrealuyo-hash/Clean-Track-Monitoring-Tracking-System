@@ -12,7 +12,8 @@ import { useFleetTracking } from '../../tracking/useFleetTracking.js'
 import { STATUS_LABELS, STATUS_TONES } from '../../services/trackingSimulation.js'
 import { useData } from '../../store/dataContext.js'
 import { formatCoords, formatTime, todayISO } from '../../utils/format.js'
-import { exceptionOn, isPickupDate, scheduleLabel } from '../../data/schedule.js'
+import { exceptionOn } from '../../data/schedule.js'
+import { isRouteCollectionDate, routeDaysLabel } from '../../store/fleet.js'
 import '../components/AdminPage.css'
 import './LiveTrackingPage.css'
 
@@ -55,12 +56,12 @@ export default function LiveTrackingPage() {
           <h1>Live Tracking</h1>
         </div>
         <div className="admin-page__actions">
-          <StatusBadge tone={isPickupDate(todayISO(), data.scheduleExceptions) ? 'green' : 'gray'}>
-            {isPickupDate(todayISO(), data.scheduleExceptions)
+          <StatusBadge tone={(isRouteCollectionDate(data, data.route, todayISO()) && !exceptionOn(todayISO(), data.scheduleExceptions)) ? 'green' : 'gray'}>
+            {(isRouteCollectionDate(data, data.route, todayISO()) && !exceptionOn(todayISO(), data.scheduleExceptions))
               ? 'Collection day today'
               : exceptionOn(todayISO(), data.scheduleExceptions)
                 ? `No collection today · ${exceptionOn(todayISO(), data.scheduleExceptions).reason}`
-                : `No collection today · ${scheduleLabel}`}
+                : `No collection today · ${routeDaysLabel(data.route)}`}
           </StatusBadge>
           <StatusBadge tone="amber">SIMULATED GPS — DEMO MODE</StatusBadge>
           <SimulationControls />

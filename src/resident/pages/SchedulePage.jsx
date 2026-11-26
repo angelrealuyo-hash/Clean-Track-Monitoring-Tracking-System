@@ -37,7 +37,7 @@ export default function SchedulePage() {
   const [selected, setSelected] = useState(today)
 
   // Days a Pick Up Check was sent (from the saved notifications).
-  const checkDates = new Set(data.notifications.filter((n) => n.kind === 'pickup-check' && n.key).map((n) => n.key.replace('pickup-check-', '')))
+  const checkDates = new Set(data.notifications.filter((n) => n.kind === 'pickup-check' && n.key).map((n) => n.key.slice('pickup-check-'.length, 'pickup-check-'.length + 10)))
   const ctx = {
     today,
     exceptions: data.scheduleExceptions ?? [],

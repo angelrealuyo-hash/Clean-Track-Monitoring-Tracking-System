@@ -5,12 +5,11 @@ import { dataReducer, nextId, currentRun } from '../src/store/dataReducer.js'
 import { createInitialData } from '../src/store/initialData.js'
 import { viewFor } from '../src/store/view.js'
 import { computeSimulation, isCollectionStop, validateRoute } from '../src/services/trackingSimulation.js'
-import { activeRunIdOf, primaryTruckId, routeOfTruck, simulationOf, trucksOf } from '../src/store/fleet.js'
-import { isCollectionDay, scheduleLabel } from '../src/data/schedule.js'
-import { isResidentPickupDate } from '../src/resident/data/phHolidays.js'
+import { activeRunIdOf, collectionsOn, primaryTruckId, residentRouteId, routeOfTruck, routesOf, simulationOf, truckOfRoute, trucksOf } from '../src/store/fleet.js'
+import { pickupCancelledBy } from '../src/resident/data/phHolidays.js'
 import { storeActionImage, removeUnusedImages } from './uploads.js'
 import { demoUsers } from '../src/data/users.js'
-import { manilaMoment, to24h, todayISO, todayName } from '../src/utils/format.js'
+import { daysAgoISO, manilaMoment, to24h, todayISO } from '../src/utils/format.js'
 import { normalizePhone } from '../src/utils/validate.js'
 import { transaction } from './db.js'
 import { hasData, loadState, saveState, findAccount, getAccountByRef, insertAccount, updateAccount, logLocation } from './repository.js'
@@ -125,7 +124,8 @@ export function createService(db) {
           const b = after.broadcasts[0]
           for (const r of after.residents) {
             if (!r.email || !r.prefs?.email) continue
-            if (b.zone !== 'All Puroks' && r.purok !== b.zone) continue
+            // A route broadcast: only that route's residents; else by zone.
+            if (e.routeId ? residentRouteId(after, r) !== e.routeId : b.zone !== 'All Puroks' && r.purok !== b.zone) continue
             queueEmail(db, {
               eventKey: `broadcast:${b.id}:${r.id}`,
               to: r.email,
@@ -233,55 +233,69 @@ export function createService(db) {
     if (!state) return
     const s = state.settings
 
-    // Pickup-day reminder, once per day. "Today" is the Manila date of nowMs.
+    // Per route (each route has its own truck and schedule): a pickup reminder
+    // and the Pick Up Check, only for that route's residents. "Today" is the
+    // Manila date of nowMs. Official Philippine holidays and the admin's
+    // suspensions cancel pickups (no reminder, no Pick Up Check).
     const today = todayISO(nowMs)
-    // Official collection days only (Mon/Wed/Fri), whatever the saved rows say.
-    // Official Philippine holidays and the admin's holidays / suspensions cancel
-    // the residents' pickup (no reminder, no Pick Up Check). Never moved.
-    const run = isCollectionDay(todayName(nowMs)) && isResidentPickupDate(today, state.scheduleExceptions) ? state.weeklySchedule.find((d) => d.day === todayName(nowMs)) : null
-    if (s.autoScheduleReminders && run) {
-      const start = run.window.split(' - ')[0]
-      const added = addAuto({
-        key: `schedule-${today}`,
-        audience: 'resident',
-        zone: 'All Puroks',
-        kind: 'schedule',
-        priority: 'medium',
-        title: `Garbage pickup today, ${run.window}`,
-        body: `Please put your tied garbage bags out before ${start}.`,
-        link: { label: 'See pickup days', to: '/resident/schedule' },
-      })
-      if (added)
-        emailResidents(
-          (r) => r.prefs?.scheduleReminders,
-          (r) => ({
-            eventKey: `schedule:${today}:${r.id}`,
-            to: r.email,
-            subject: 'CleanTrack: garbage pickup today',
-            body: `Hello ${r.name},\n\nThere is garbage pickup today, ${run.window} (pickup days: ${scheduleLabel}). Please put your tied garbage bags out before ${start}.\n\n— ${s.barangayName || 'CleanTrack'}`,
-            relatedType: 'schedule',
-            relatedId: today,
-          }),
-        )
-    }
+    const tomorrow = daysAgoISO(-1, nowMs)
+    const HOUR = 60 * 60 * 1000
+    for (const route of routesOf(state)) {
+      if (!truckOfRoute(state, route.id)) continue // no truck: no collection to announce
+      const routeResidents = (r) => residentRouteId(state, r) === route.id
 
-    // Today's Pick Up Check: one in-app question per pickup day, about an hour
-    // before the pickup window starts. Answers come back through feedback/submit
-    // (one record per resident per day), and answering marks it read.
-    if (s.autoPickupCheck !== false && run) {
-      // One hour before the window starts, in Manila time (not the server's zone).
-      const askAt = manilaMoment(today, to24h(run.window.split(' - ')[0]) || '00:00') - 60 * 60 * 1000
-      if (nowMs >= askAt)
-        addAuto({
-          key: `pickup-check-${today}`,
+      // Reminder: from 12 hours before the day's first collection, so a
+      // collection before 5:00 AM is announced the evening before.
+      for (const date of [today, tomorrow]) {
+        const list = collectionsOn(state, route, date)
+        if (!s.autoScheduleReminders || !list.length || pickupCancelledBy(date, state.scheduleExceptions)) continue
+        const first = list[0]
+        if (nowMs < manilaMoment(date, to24h(first.startTime) || '00:00') - 12 * HOUR) continue
+        const when = date === today ? 'today' : 'tomorrow'
+        const windows = list.map((c) => c.window).join(' and ')
+        const added = addAuto({
+          key: `schedule-${date}-${route.id}`,
           audience: 'resident',
           zone: 'All Puroks',
-          kind: 'pickup-check',
+          routeId: route.id,
+          kind: 'schedule',
           priority: 'medium',
-          title: 'Today’s Pick Up Check!',
-          body: `Are you planning to dispose of your garbage today? Pickup time: ${run.window}.`,
-          link: { label: 'Answer now', to: '/resident#pickup-check' },
+          title: `Garbage pickup ${when}, ${windows}`,
+          body: `${route.name}: please put your tied garbage bags out before ${first.startTime}.`,
+          link: { label: 'See pickup days', to: '/resident/schedule' },
         })
+        if (added)
+          emailResidents(
+            (r) => routeResidents(r) && r.prefs?.scheduleReminders,
+            (r) => ({
+              eventKey: `schedule:${date}:${route.id}:${r.id}`,
+              to: r.email,
+              subject: `CleanTrack: garbage pickup ${when}`,
+              body: `Hello ${r.name},\n\nThere is garbage pickup ${when} on your route (${route.name}), ${windows} (Philippine time). Please put your tied garbage bags out before ${first.startTime}.\n\n— ${s.barangayName || 'CleanTrack'}`,
+              relatedType: 'schedule',
+              relatedId: `${date}:${route.id}`,
+            }),
+          )
+      }
+
+      // Today's Pick Up Check: one question per route per pickup day, an hour
+      // before its first collection (Manila time). Answers are for today.
+      const todays = collectionsOn(state, route, today)
+      if (s.autoPickupCheck !== false && todays.length && !pickupCancelledBy(today, state.scheduleExceptions)) {
+        const askAt = manilaMoment(today, to24h(todays[0].startTime) || '00:00') - HOUR
+        if (nowMs >= askAt)
+          addAuto({
+            key: `pickup-check-${today}-${route.id}`,
+            audience: 'resident',
+            zone: 'All Puroks',
+            routeId: route.id,
+            kind: 'pickup-check',
+            priority: 'medium',
+            title: 'Today’s Pick Up Check!',
+            body: `Are you planning to dispose of your garbage today? Pickup time: ${todays.map((c) => c.window).join(' and ')}.`,
+            link: { label: 'Answer now', to: '/resident#pickup-check' },
+          })
+      }
     }
 
     // Each truck approaching a purok (simulated), and its arrivals logged.
@@ -312,7 +326,8 @@ export function createService(db) {
           })
           if (added)
             emailResidents(
-              (r) => r.purok === purok && r.prefs?.truckNearby,
+              // Residents of this truck's route (one purok, one truck).
+              (r) => residentRouteId(state, r) === route.id && r.prefs?.truckNearby,
               (r) => ({
                 eventKey: `near:${truckId}:${sim.startedAt}:${purok}:${r.id}`,
                 to: r.email,

@@ -73,7 +73,11 @@ export const priorityMeta = {
 
 // Notifications a resident should see: messages for them personally, and
 // broadcasts for their purok or the whole barangay.
-export function notificationsForResident(notifications, resident) {
+// `routeId`: the resident's route (src/store/fleet.js residentRouteId). A
+// message about one route reaches only that route's residents. The server
+// passes it when building the resident's data; screens that filter again
+// (preferences) leave it out, as the server already kept only their route.
+export function notificationsForResident(notifications, resident, routeId) {
   if (!resident) return []
   return notifications.filter((n) => {
     if (n.audience !== 'resident') return false
@@ -81,6 +85,7 @@ export function notificationsForResident(notifications, resident) {
     if (n.kind === 'proximity' && resident.prefs?.truckNearby === false) return false
     if (n.kind === 'schedule' && resident.prefs?.scheduleReminders === false) return false
     if (n.residentId) return n.residentId === resident.id
+    if (n.routeId && routeId !== undefined) return n.routeId === routeId
     if (n.zone) return n.zone === 'All Puroks' || n.zone === resident.purok
     return true
   })

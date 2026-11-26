@@ -22,7 +22,7 @@ function PickupCheckAnswer({ n, resident }) {
   const { saved, send, saving, today } = usePickupCheck(resident)
   const navigate = useNavigate()
   const toast = useToast()
-  const forToday = n.key === `pickup-check-${today}`
+  const forToday = Boolean(n.key?.startsWith(`pickup-check-${today}`))
   if (!forToday) return <p className="m-muted res-check-answer">This check has closed.</p>
   const complete = Boolean(saved && (!saved.willDispose || saved.disposed !== null))
   if (saved && !complete) {

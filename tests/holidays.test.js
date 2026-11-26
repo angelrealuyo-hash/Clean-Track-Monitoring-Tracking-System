@@ -96,7 +96,8 @@ const call = async (path, { token, body } = {}) => {
   const res = await fetch(base + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined })
   return { status: res.status, json: await res.json().catch(() => null) }
 }
-const count = (key) => api.db.prepare('SELECT count(*) n FROM notifications WHERE key = ?').get(key).n
+// Keys carry the route (e.g. pickup-check-2026-12-28-RT-01): count by date prefix.
+const count = (key) => api.db.prepare("SELECT count(*) n FROM notifications WHERE key LIKE ? || '%'").get(key).n
 
 test('server: Christmas Day (Friday) has no reminder, no Pick Up Check and refuses answers', async () => {
   const adm = (await call('/auth/login', { body: { role: 'admin', identifier: 'admin@cleantrack.gov', password: 'SuperAdmin#2025' } })).json.token
