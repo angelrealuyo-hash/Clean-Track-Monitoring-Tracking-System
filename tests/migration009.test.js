@@ -114,7 +114,9 @@ test('009 keeps every existing record and moves the single session to TRK-01', (
     ['009_multi_truck.sql'],
   )
   sameOriginalData(db, before, { skip: ['schema_migrations'] })
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM schema_migrations').get().n, before.schema_migrations.n + 1)
+  // 009 and every later migration are applied (one record each).
+  const later = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql') && f >= '009').length
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM schema_migrations').get().n, before.schema_migrations.n + later)
 
   assert.deepEqual(rows(db, 'SELECT * FROM truck_sessions'), [
     { truck_id: 'TRK-01', sim_status: 'running', started_at: '2026-11-03T15:05:45.632Z', paused_at: null, stopped_at: null, paused_ms: 744, active_run_id: 'RUN-2026-10-28-01' },

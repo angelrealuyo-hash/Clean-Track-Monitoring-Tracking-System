@@ -14,6 +14,8 @@
 // "focus" truck: a driver's own truck, the truck serving a resident's purok,
 // or (admin) the first truck that has a route. They are derived, never saved.
 import { IDLE_CONTROL, isCollectionStop } from '../services/trackingSimulation.js'
+import { WEEK_DAYS, dayOfDate } from '../data/schedule.js'
+import { manilaMoment, to24h } from '../utils/format.js'
 
 export const IDLE_SESSION = Object.freeze({ simulation: IDLE_CONTROL, activeRunId: null })
 
@@ -54,6 +56,69 @@ export function truckForPurok(state, purok) {
     if (t) return t
   }
   return null
+}
+
+// ---------- Route schedules (migration 010) ----------
+// Each route has its own collection schedules: { id, label, days, startTime,
+// endTime, active }. A route may collect more than once a day (e.g. early
+// morning and evening). Times are 12-hour Manila time ('04:00 AM').
+
+export const schedulesOf = (route) => route?.schedules ?? []
+
+/** A schedule and the route it belongs to: { schedule, route } or null. */
+export function findSchedule(state, scheduleId) {
+  for (const route of routesOf(state)) {
+    const schedule = schedulesOf(route).find((x) => x.id === scheduleId)
+    if (schedule) return { schedule, route }
+  }
+  return null
+}
+
+/** Minutes after midnight of a '04:00 AM' time (for ordering). */
+export const minutesOf = (time12) => {
+  const [h, m] = (to24h(time12) || '00:00').split(':').map(Number)
+  return h * 60 + m
+}
+
+/** Active schedules of a route on a Manila calendar date, earliest first. */
+export function schedulesOnDate(route, iso) {
+  const day = dayOfDate(iso)
+  return schedulesOf(route)
+    .filter((x) => x.active !== false && x.days.includes(day))
+    .sort((a, b) => minutesOf(a.startTime) - minutesOf(b.startTime))
+}
+
+/** The moment (ms) a schedule starts on a Manila date, e.g. 04:00 AM on '2026-12-02'. */
+export const scheduleStartMoment = (schedule, iso) => manilaMoment(iso, to24h(schedule.startTime))
+
+/** Weekday names in calendar order, without duplicates. */
+export const orderDays = (days) => WEEK_DAYS.filter((d) => days.includes(d))
+
+// ---------- Residents and their route ----------
+/** The route a resident chose (null = not chosen yet; never guessed). */
+export const routeOfResident = (state, resident) => routeById(state, resident?.routeId)
+export const residentsOfRoute = (state, routeId) => (state.residents ?? []).filter((r) => r.routeId === routeId)
+
+/**
+ * The truck serving a resident: the truck of the route they chose. A resident
+ * who has not chosen a route yet keeps the earlier rule (the truck whose route
+ * has pickup points in their purok).
+ */
+export function truckForResident(state, resident) {
+  if (!resident) return null
+  if (resident.routeId) return truckOfRoute(state, resident.routeId)
+  return truckForPurok(state, resident.purok)
+}
+
+/** Everything recorded for one route (office views and future route screens). */
+export function routeRecords(state, routeId) {
+  return {
+    residents: residentsOfRoute(state, routeId),
+    runs: (state.runs ?? []).filter((r) => r.routeId === routeId),
+    notifications: (state.notifications ?? []).filter((n) => n.routeId === routeId),
+    reports: (state.reports ?? []).filter((r) => r.routeId === routeId),
+    feedback: (state.collectionFeedback ?? []).filter((f) => f.routeId === routeId),
+  }
 }
 
 /** Which other route already has pickup points in this purok (null = none). */

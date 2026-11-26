@@ -40,7 +40,9 @@ export function createInitialData() {
     trucks: [clone(truck)],
     drivers: clone(drivers),
     // Every collection route. One purok's pickup points are on one route only.
-    routes: [demoRoute],
+    // The demo route has no route schedules: the barangay-wide weekly schedule
+    // below still decides collection days until route schedules are in use.
+    routes: [{ ...demoRoute, schedules: [] }],
     weeklySchedule: clone(weeklySchedule),
     // Holidays / suspended pickup dates (none until the admin adds them).
     scheduleExceptions: [],
@@ -48,7 +50,7 @@ export function createInitialData() {
     // Resident profiles. Passwords are NOT stored here: sign-in accounts live in
     // the server's accounts table with hashed passwords.
     residents: [
-      (({ password: _pw, ...profile }) => ({ ...profile, prefs: { ...defaultResidentPrefs }, createdAt: '2024-09-01T08:00:00' }))(
+      (({ password: _pw, ...profile }) => ({ ...profile, routeId: null, prefs: { ...defaultResidentPrefs }, createdAt: '2024-09-01T08:00:00' }))(
         clone(demoUsers.resident),
       ),
     ],

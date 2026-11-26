@@ -5,13 +5,14 @@
 //   - the office sees every truck;
 //   - a driver sees only the truck they drive (else the truck whose shift
 //     roster they are on), with its route, demo GPS, runs and crew;
-//   - a resident sees only the truck serving their purok (one purok, one truck).
+//   - a resident sees only the truck of the route they chose (not chosen yet:
+//     the truck serving their purok), plus the names of all routes to choose from.
 // Each view also says which truck is its focus, so the single-truck fields
 // older screens read (`truck`, `route`, `simulation`, `activeRunId`) describe
 // that truck.
 import { currentRun } from './dataReducer.js'
 import { notificationsForResident } from './selectors.js'
-import { primaryTruckId, rosterTruckOfDriver, routeOfTruck, sessionOf, truckById, truckForPurok, truckOfDriver, withLegacy, withoutLegacy } from './fleet.js'
+import { primaryTruckId, rosterTruckOfDriver, routeOfTruck, routesOf, sessionOf, truckById, truckForResident, truckOfDriver, withLegacy, withoutLegacy } from './fleet.js'
 
 export const userKeyOf = (user) => (user.role === 'admin' ? 'ADMIN' : user.refId)
 
@@ -91,9 +92,9 @@ export function viewFor(full, user) {
   // Resident: own profile and reports, and only the truck serving their purok:
   // its route, demo GPS and current run status.
   const resident = state.residents.find((r) => r.id === user.refId)
-  // No truck serves the purok yet: the first truck, until the Resident app
-  // says so itself (planned Phase 6). Today every purok is on a route.
-  const truck = truckForPurok(state, resident?.purok) ?? truckById(state, primaryTruckId(state))
+  // No truck for their route or purok yet: the first truck, until the Resident
+  // app says so itself (planned). Today every purok is on a route.
+  const truck = truckForResident(state, resident) ?? truckById(state, primaryTruckId(state))
   const run = truck ? currentRun(state, truck.id) : null
   const activeRunId = truck ? sessionOf(state, truck.id).activeRunId : null
   return withLegacy({
@@ -112,6 +113,8 @@ export function viewFor(full, user) {
     // The open run only (an earlier day's leftover run is not shown as active).
     ...(truck ? { sessions: { [truck.id]: { ...sessionOf(state, truck.id), activeRunId: activeRunId && run?.id === activeRunId ? activeRunId : null } } } : {}),
     residents: resident ? [resident] : [],
+    // The routes the office set up, for choosing one (names only).
+    routeOptions: routesOf(state).map((r) => ({ id: r.id, name: r.name, shortName: r.shortName ?? '' })),
     reports: state.reports.filter((r) => r.residentId === user.refId),
     collectionFeedback: (state.collectionFeedback ?? []).filter((f) => f.residentId === user.refId),
     driverIssues: [],

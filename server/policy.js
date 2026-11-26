@@ -34,12 +34,17 @@ import {
   routesOf,
   simulationOf,
   truckById,
-  truckForPurok,
   truckOfDriver,
   truckOfRoute,
   truckOfStop,
+  findSchedule,
+  orderDays,
+  residentsOfRoute,
+  routeOfResident,
+  schedulesOf,
+  truckForResident,
 } from '../src/store/fleet.js'
-import { COLLECTION, exceptionKinds, exceptionOn, isCollectionDate, isCollectionDay, isPickupDate, scheduleLabel } from '../src/data/schedule.js'
+import { COLLECTION, WEEK_DAYS, exceptionKinds, exceptionOn, isCollectionDate, isCollectionDay, isPickupDate, scheduleLabel } from '../src/data/schedule.js'
 import { barangay } from '../src/data/barangay.js'
 import { feedbackReasons } from '../src/data/collectionFeedback.js'
 import { crewRoles } from '../src/data/crew.js'
@@ -96,6 +101,12 @@ const phone = (v, label = 'Mobile number') => {
   return p
 }
 const time12 = /^\d{2}:\d{2} (AM|PM)$/
+// A real clock time in the app's 12-hour format: '04:00 AM', '08:00 PM'.
+const clockTime = (v, label) => {
+  const s = typeof v === 'string' ? v.trim().toUpperCase() : ''
+  if (!/^(0[1-9]|1[0-2]):[0-5]\d (AM|PM)$/.test(s)) fail(`${label} must be a time like 04:00 AM or 08:00 PM.`)
+  return s
+}
 const isRef = (v) => typeof v === 'string' && /^upl:[a-f0-9]{32}$/.test(v)
 
 // Profile pictures: a new image (data URL), null to remove, or the current
@@ -111,7 +122,7 @@ const ROLE_ACTIONS = {
   admin: new Set([
     'truck/add', 'truck/update', 'truck/delete', 'truck/setService', 'truck/assignRoute', 'truck/assignDriver', 'truck/logMaintenance',
     'driver/add', 'driver/update', 'driver/delete',
-    'route/add', 'route/delete', 'route/update', 'route/updateStop', 'route/addStop', 'route/removeStop', 'route/moveStop',
+    'route/add', 'route/delete', 'route/update', 'route/addSchedule', 'route/updateSchedule', 'resident/assignRoute', 'route/updateStop', 'route/addStop', 'route/removeStop', 'route/moveStop',
     'schedule/update',
     'run/start', 'run/end', 'collection/mark', 'collection/clear', 'collection/clearAll',
     'report/update', 'broadcast/add', 'settings/update',
@@ -180,6 +191,54 @@ function checkPurokFree(state, purok, routeId) {
 // The same person may not be listed twice (e.g. a form sent twice).
 function checkNotListed(state, name, key) {
   if (collectorsOf(state).some((c) => c.key !== key && sameName(c.name, name))) fail(`${name} is already on the collectors list.`, 409)
+}
+
+// ---------- Route schedules (migration 010) ----------
+// A schedule's details: collection days, start time (required), end time
+// (optional; earlier than the start means it ends after midnight), label and
+// Active/Inactive. `current` is the schedule being edited (fields not sent stay).
+function scheduleDetails(p, current = null) {
+  const daysIn = 'days' in p ? p.days : current?.days
+  if (!Array.isArray(daysIn) || daysIn.length === 0) fail('Choose at least one collection day.')
+  if (daysIn.some((d) => !WEEK_DAYS.includes(d))) fail('Collection day is not valid.')
+  const startTime = 'startTime' in p ? clockTime(p.startTime, 'Start time') : current?.startTime
+  if (!startTime) fail('Start time is required.')
+  const endTime = 'endTime' in p ? (p.endTime === null || p.endTime === '' ? null : clockTime(p.endTime, 'End time')) : current?.endTime ?? null
+  if (endTime && endTime === startTime) fail('End time must be different from the start time.')
+  let label = current?.label ?? ''
+  if ('label' in p) {
+    if (p.label !== null && typeof p.label !== 'string') fail('Label is not valid.')
+    label = (p.label ?? '').trim().replace(/\s+/g, ' ').slice(0, 40)
+  }
+  const active = 'active' in p ? bool(p.active, 'Status') : current?.active !== false
+  return { label, days: orderDays(daysIn), startTime, endTime, active }
+}
+
+// The same route cannot have two active schedules starting at the same time on the same day.
+function checkScheduleClash(route, candidate, exceptId = null) {
+  if (!candidate.active) return
+  const clash = schedulesOf(route).find((x) => x.id !== exceptId && x.active !== false && x.startTime === candidate.startTime && x.days.some((d) => candidate.days.includes(d)))
+  if (clash) {
+    const days = clash.days.filter((d) => candidate.days.includes(d)).join(', ')
+    fail(`${route.name} already has a ${clash.startTime} collection on ${days}${clash.label ? ` (${clash.label})` : ''}.`, 409)
+  }
+}
+
+// A resident's route: an existing route, or null (not chosen). Never guessed.
+function chosenRoute(state, routeIdIn) {
+  if (routeIdIn === null || routeIdIn === '') return null
+  const route = routeById(state, routeIdIn)
+  if (!route) fail('That route does not exist.', 404)
+  return route.id
+}
+
+// The trip a resident's report or answer is about: their chosen route, its
+// truck, and that truck's trip today (if one has started).
+function routeLinks(state, resident, date) {
+  const route = routeOfResident(state, resident)
+  const truck = route ? truckOfRoute(state, route.id) : null
+  const run = truck ? (state.runs.find((r) => r.date === date && r.id === activeRunIdOf(state, truck.id)) ?? state.runs.find((r) => r.date === date && r.truckId === truck.id)) : null
+  return { routeId: route?.id ?? null, truckId: truck?.id ?? null, runId: run?.id ?? null }
 }
 
 // ---------- Trucks ----------
@@ -442,7 +501,25 @@ export function prepareAction(state, user, action) {
       if (!route) fail('That route does not exist.', 404)
       const owner = truckOfRoute(state, route.id)
       if (owner) fail(`${route.name} is assigned to ${owner.id}. Remove it from the truck first.`, 409)
+      const chosenBy = residentsOfRoute(state, route.id).length
+      if (chosenBy) fail(`${chosenBy} resident(s) chose ${route.name}. They must choose another route first.`, 409)
       return out({ id: route.id })
+    }
+    case 'route/addSchedule': {
+      const route = routeById(state, p.routeId)
+      if (!route) fail('That route does not exist.', 404)
+      const details = scheduleDetails(p)
+      checkScheduleClash(route, details)
+      return out({ routeId: route.id, ...details })
+    }
+    case 'route/updateSchedule': {
+      const found = findSchedule(state, p.id)
+      if (!found) fail('That schedule does not exist.', 404)
+      // A schedule stays on its route.
+      if (p.routeId !== undefined && p.routeId !== found.route.id) fail(`That schedule belongs to ${found.route.name}, not this route.`, 409)
+      const patch = scheduleDetails(p.patch ?? {}, found.schedule)
+      checkScheduleClash(found.route, patch, found.schedule.id)
+      return out({ id: found.schedule.id, patch })
     }
     case 'route/update': {
       // No routeId: the first truck's route (older screens send none).
@@ -507,7 +584,26 @@ export function prepareAction(state, user, action) {
       const route = routeOfTruck(state, truck.id)
       if (!route) fail(`Truck ${truck.id} has no route. Assign a route first.`, 409)
       if (!route.stops.some(isCollectionStop)) fail('The route has no pickup points.', 409)
-      return out(user.role === 'driver' ? { by: 'driver', driverId: user.refId, truckId: truck.id } : { by: 'admin', truckId: truck.id })
+      // Optional: which of the route's schedules this trip is for. A route may
+      // have several trips a day, but one per schedule per day.
+      let scheduleId = null
+      if (p.scheduleId !== undefined && p.scheduleId !== null && p.scheduleId !== '') {
+        const found = findSchedule(state, p.scheduleId)
+        if (!found) fail('That schedule does not exist.', 404)
+        if (found.route.id !== route.id) fail(`That schedule belongs to ${found.route.name}, not ${truck.id}'s route (${route.name}).`, 409)
+        const { schedule } = found
+        const what = schedule.label || `The ${schedule.startTime} collection`
+        if (schedule.active === false) fail(`${what} is not active.`, 409)
+        const today = todayISO()
+        if (user.role === 'driver' && !schedule.days.includes(todayName())) fail(`${what} is not scheduled on ${todayName()}.`, 409)
+        const open = state.runs.find((r) => r.id === activeRunIdOf(state, truck.id))
+        if (open && open.date === today && open.scheduleId !== schedule.id) fail('End the current trip before starting another one.', 409)
+        const done = state.runs.find((r) => r.date === today && r.scheduleId === schedule.id && r.id !== open?.id)
+        if (done) fail(`${what} already has a trip today (${done.id}).`, 409)
+        scheduleId = schedule.id
+      }
+      const trip = scheduleId ? { scheduleId } : {}
+      return out(user.role === 'driver' ? { by: 'driver', driverId: user.refId, truckId: truck.id, ...trip } : { by: 'admin', truckId: truck.id, ...trip })
     }
     case 'run/end': {
       const truck = truckFor(p.truckId)
@@ -584,6 +680,8 @@ export function prepareAction(state, user, action) {
         description: typeof p.description === 'string' && p.description.trim() ? p.description.trim().slice(0, 250) : `${category.label}.`,
         photo: photo(p.photo),
         smsUpdates: Boolean(p.smsUpdates),
+        // The resident's chosen route, its truck and today's trip (null when not chosen).
+        ...routeLinks(state, resident, todayISO()),
       })
     }
     case 'schedule/addException': {
@@ -661,11 +759,13 @@ export function prepareAction(state, user, action) {
       // the resident could not put the garbage out.
       if (truckPassed === false && disposed === true) fail('Answer is not valid.')
       const date = todayISO()
-      // The run of the truck serving the resident's purok (one purok, one truck).
-      const purokTruck = truckForPurok(state, resident.purok)
-      const run = purokTruck
-        ? (state.runs.find((r) => r.date === date && r.id === activeRunIdOf(state, purokTruck.id)) ?? state.runs.find((r) => r.date === date && r.truckId === purokTruck.id))
+      // The run of the truck serving the resident: their chosen route's truck,
+      // else (no route chosen yet) the truck serving their purok, as before.
+      const residentTruck = truckForResident(state, resident)
+      const run = residentTruck
+        ? (state.runs.find((r) => r.date === date && r.id === activeRunIdOf(state, residentTruck.id)) ?? state.runs.find((r) => r.date === date && r.truckId === residentTruck.id))
         : null
+      const links = routeLinks(state, resident, date)
       const reasonDef = feedbackReasons.find((x) => x.id === reason)
       const category = reasonDef?.report ? reportCategories.find((c) => c.id === reasonDef.report) : null
       return out({
@@ -674,6 +774,8 @@ export function prepareAction(state, user, action) {
         purok: resident.purok,
         date,
         runId: run?.id ?? null,
+        // The chosen route, else the route of the trip the answer is about.
+        routeId: links.routeId ?? run?.routeId ?? null,
         willDispose,
         truckPassed,
         disposed,
@@ -690,6 +792,8 @@ export function prepareAction(state, user, action) {
               description: `Pickup feedback (${date}): ${reasonDef.label}.${reasonText ? ` ${reasonText}` : ''}`.slice(0, 250),
               photo: null,
               smsUpdates: false,
+              ...links,
+              runId: run?.id ?? links.runId,
             }
           : null,
       })
@@ -708,6 +812,11 @@ export function prepareAction(state, user, action) {
     }
 
     // ---------- Residents ----------
+    case 'resident/assignRoute': {
+      const resident = state.residents.find((r) => r.id === p.residentId)
+      if (!resident) fail('That resident does not exist.', 404)
+      return out({ residentId: resident.id, routeId: chosenRoute(state, p.routeId) })
+    }
     case 'resident/update': {
       if (p.id !== user.refId) fail('You can only edit your own profile.', 403)
       const patchIn = p.patch ?? {}
@@ -726,6 +835,8 @@ export function prepareAction(state, user, action) {
       }
       if ('address' in patchIn) patch.address = str(patchIn.address, 'Address', { min: 3, max: 120 })
       if ('purok' in patchIn) patch.purok = oneOf(patchIn.purok, barangay.puroks, 'Purok')
+      // The resident picks one of the routes the office set up (or clears it).
+      if ('routeId' in patchIn) patch.routeId = chosenRoute(state, patchIn.routeId)
       if ('photo' in patchIn) patch.photo = profilePhoto(patchIn.photo, state.residents.find((r) => r.id === user.refId)?.photo ?? null)
       if ('prefs' in patchIn) {
         const prefs = patchIn.prefs ?? {}

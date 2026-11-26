@@ -1,6 +1,6 @@
 // Small date/time and display helpers shared by the apps and the server.
 //
-// CleanTrack serves Barangay Rizal, Taguig City, so every "today", weekday and
+// CleanTrack serves Barangay Hagonoy, Taguig City, so every "today", weekday and
 // clock time is PHILIPPINE time (Asia/Manila), wherever the code runs: the
 // server may run in UTC and a phone may be set to another zone. Never use the
 // machine's own time zone for these (no getDay()/getHours()/setHours() on "now").

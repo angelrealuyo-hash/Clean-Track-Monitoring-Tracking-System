@@ -13,11 +13,13 @@ import { formatDate } from '../utils/format.js'
 import {
   activeRunIdOf,
   currentRunOf,
+  findSchedule,
   primaryTruckId,
   routeById,
   routeOfStop,
   routeOfTruck,
   routesOf,
+  schedulesOf,
   simulationOf,
   truckById,
   truckOfRoute,
@@ -84,7 +86,7 @@ export function currentRun(state, truckId) {
   return currentRunOf(state, truckIdFor(state, truckId), todayISO())
 }
 
-function createRun(state, { by = 'admin', driverId, truckId } = {}) {
+function createRun(state, { by = 'admin', driverId, truckId, scheduleId = null } = {}) {
   const date = todayISO()
   const truck = truckById(state, truckId)
   const route = routeOfTruck(state, truckId)
@@ -104,6 +106,8 @@ function createRun(state, { by = 'admin', driverId, truckId } = {}) {
     driverName: driver?.name ?? 'No driver assigned',
     routeId: route?.id ?? null,
     routeName: route?.name ?? '',
+    // The route schedule this trip is for (null: older runs, office records).
+    scheduleId,
     // Snapshot of the pickup points, so later route edits do not change history.
     stops: (route?.stops ?? []).filter(isCollectionStop).map((s) => ({ id: s.id, name: s.name, purok: s.purok, households: s.households })),
     results: {},
@@ -316,8 +320,32 @@ function reduce(state, action) {
           { id: start, name: 'Truck Depot (Start)', purok: 'Depot', coords: p.depot, households: 0 },
           { id: end, name: 'Truck Depot (End)', purok: 'Depot', coords: p.depot, households: 0 },
         ],
+        // Collection schedules are added separately (route/addSchedule).
+        schedules: [],
       }
       return { ...state, routes: [...routesOf(state), route] }
+    }
+
+    // ---------- Route schedules (several per route) ----------
+    case 'route/addSchedule': {
+      const all = routesOf(state).flatMap(schedulesOf)
+      const schedule = {
+        id: nextId('SCH', all),
+        label: p.label ?? '',
+        days: p.days,
+        startTime: p.startTime,
+        endTime: p.endTime ?? null,
+        active: p.active !== false,
+        createdAt: now(),
+      }
+      return updateRoute(state, p.routeId, (r) => ({ ...r, schedules: [...schedulesOf(r), schedule] }))
+    }
+
+    // The schedule stays on its route; only its details change.
+    case 'route/updateSchedule': {
+      const found = findSchedule(state, p.id)
+      if (!found) return state
+      return updateRoute(state, found.route.id, (r) => ({ ...r, schedules: schedulesOf(r).map((x) => (x.id === p.id ? { ...x, ...p.patch } : x)) }))
     }
 
     case 'route/delete':
@@ -499,12 +527,17 @@ function reduce(state, action) {
       const resident = {
         ...p,
         initials: initials(p.name),
-        householdId: `HH-RIZAL-${num}`,
+        householdId: `HH-HAGONOY-${num}`,
+        routeId: p.routeId ?? null, // chosen later by the resident; never guessed
         prefs: { email: true, push: true, scheduleReminders: true, truckNearby: true },
         createdAt: now(),
       }
       return { ...state, residents: [...state.residents, resident] }
     }
+
+    // The route a resident chose (or null). Never set to a guessed route.
+    case 'resident/assignRoute':
+      return { ...state, residents: state.residents.map((r) => (r.id === p.residentId ? { ...r, routeId: p.routeId ?? null } : r)) }
 
     case 'resident/update':
       return {
@@ -538,6 +571,7 @@ function reduce(state, action) {
         purok: p.purok ?? '',
         date: p.date,
         runId: p.runId ?? null,
+        routeId: p.routeId ?? null,
         willDispose: Boolean(p.willDispose),
         truckPassed: p.truckPassed ?? null,
         disposed: p.disposed ?? null,

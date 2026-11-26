@@ -1,7 +1,7 @@
 # CleanTrack — Garbage Truck Monitoring System
 
-Capstone project for **Barangay Rizal, Taguig City**: one barangay and one collection route, run by one service
-truck (to be confirmed with barangay personnel); more trucks can be registered as reserve trucks. Three apps share one server and database:
+Capstone project for **Barangay Hagonoy, Taguig City, Philippines**: garbage collection on six routes, each with its own
+truck, driver and collection schedule (see "Barangay Hagonoy collection model" below). Three apps share one server and database:
 
 | App | For | Open |
 |---|---|---|
@@ -12,7 +12,35 @@ truck (to be confirmed with barangay personnel); more trucks can be registered a
 Residents put **tied garbage bags** out at pickup points; no bins or scanning are required.
 
 > **Demo data.** Stop names ("Demo Stop 1"…), puroks, the weekly schedule, hotline numbers, people and map
-> coordinates are placeholders until verified with Barangay Rizal. See `src/data/`.
+> coordinates are placeholders until verified with Barangay Hagonoy. See `src/data/`.
+
+## Barangay Hagonoy collection model
+
+Confirmed by the barangay:
+
+- **Six garbage collection routes.** Each route has its **own dedicated truck** and an assigned driver.
+- **Each route has its own schedule**, and collection days **vary by route**. A route can collect more than once a day:
+  **M.L.Q.** and **Capistrano** both collect **before 5:00 AM** and at **8:00 PM**.
+- Residents **choose their route** from the routes the barangay office sets up.
+- Truck locations are **simulated** (demo GPS), not real GPS.
+
+**Not confirmed yet (left unconfigured; nothing is invented):** the names of the other four routes; which streets or
+puroks each route covers; the collection days of every route; the exact start/end of the before-5:00 AM collection and
+whether 8:00 PM is a start time; truck plates and details, drivers and crews; stop order, coordinates and depots.
+
+How the system stores it (backend ready, screens to follow):
+
+| Need | Data |
+|---|---|
+| One truck per route, a driver per truck | `trucks.route_id` (one truck per route), `trucks.driver_id` (migration 009) |
+| Several schedules per route, days vary | `route_schedules`: days, start time, optional end time, label (e.g. Early Morning / Evening), Active/Inactive (migration 010) |
+| Resident's route | `residents.route_id`: chosen by the resident from the office's routes; empty until chosen, never guessed |
+| Trips | each run keeps truck, route, driver, date and stop records, plus the `schedule_id` it was for; several trips a day, one per schedule per day |
+| Route links | `notifications.route_id`, `reports.route_id/truck_id/run_id`, `collection_feedback.route_id` |
+
+All dates and times are Philippine time (Asia/Manila), so a collection before 5:00 AM and one at 8:00 PM fall on the
+right calendar day. Until the screens switch to route schedules, collection days still follow the barangay-wide weekly
+schedule below (Monday, Wednesday and Friday).
 
 ## Run it
 
@@ -138,8 +166,10 @@ Live Tracking, in the Driver app and on the Collector's Management roster. Other
   truck with saved collection runs (set it to Inactive instead, so run history stays complete).
 - Clicking a row shows that truck's details and maintenance history; **Log Maintenance** works for any truck.
 
-Trucks are stored in the existing `trucks` and `maintenance_records` tables (no migration): the service truck is the
-row with a `route_id`. Year and model are stored together in the `model` column (e.g. `2021 Hino 300`), as before.
+Trucks are stored in the `trucks` and `maintenance_records` tables. Since migration 009 every truck can have its own
+route (`route_id`, one truck per route), driver on duty, roster and simulated GPS session (`truck_sessions`); the screen
+above still shows the first truck with a route as the "service truck" until the Admin screens are updated. Year and
+model are stored together in the `model` column (e.g. `2021 Hino 300`), as before.
 
 ### Admin: Collector's Management, profile, sign-in
 

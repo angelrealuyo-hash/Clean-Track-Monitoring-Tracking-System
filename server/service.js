@@ -303,6 +303,7 @@ export function createService(db) {
             audience: 'resident',
             zone: purok,
             truckId,
+            routeId: route.id,
             kind: 'proximity',
             priority: 'high',
             title: 'The garbage truck is coming',

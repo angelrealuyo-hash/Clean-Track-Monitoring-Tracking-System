@@ -17,7 +17,7 @@ export const demoUsers = {
     phone: '+63 917 555 0192',
     address: 'Demo address, Purok 2',
     purok: 'Purok 2',
-    householdId: 'HH-RIZAL-402',
+    householdId: 'HH-HAGONOY-402',
   },
   driver: {
     id: 'DRV-01',

@@ -60,8 +60,10 @@ export function loadState(db) {
     account: d.id in accountOf ? (accountOf[d.id] ? 'active' : 'disabled') : 'none',
   }))
 
-  // Every collection route with its stops, in the order they were added.
+  // Every collection route with its stops and its collection schedules
+  // (migration 010), in the order they were added.
   const stopsOf = db.prepare('SELECT * FROM route_stops WHERE route_id = ? ORDER BY seq')
+  const schedulesOfRoute = db.prepare('SELECT * FROM route_schedules WHERE route_id = ? ORDER BY seq')
   const routes = db.prepare('SELECT * FROM routes ORDER BY rowid').all().map((r) => ({
     id: r.id,
     name: r.name,
@@ -74,6 +76,15 @@ export function loadState(db) {
       purok: s.purok,
       coords: [s.lat, s.lng],
       households: s.households,
+    })),
+    schedules: schedulesOfRoute.all(r.id).map((x) => ({
+      id: x.id,
+      label: x.label ?? '',
+      days: parse(x.days_json, []),
+      startTime: x.start_time,
+      endTime: x.end_time ?? null,
+      active: x.active !== 0,
+      createdAt: x.created_at,
     })),
   }))
 
@@ -104,6 +115,7 @@ export function loadState(db) {
     address: x.address,
     purok: x.purok,
     householdId: x.household_id,
+    routeId: x.route_id ?? null, // the route the resident chose (null = not yet)
     prefs: parse(x.prefs_json, {}),
     createdAt: x.created_at,
     photo: x.photo ?? null,
@@ -123,6 +135,9 @@ export function loadState(db) {
     status: x.status,
     submittedAt: x.submitted_at,
     adminResponse: x.admin_response,
+    routeId: x.route_id ?? null,
+    truckId: x.truck_id ?? null,
+    runId: x.run_id ?? null,
     history: historyRows.filter((h) => h.report_id === x.id).map((h) => ({ at: h.at, text: h.text })),
   }))
 
@@ -141,6 +156,7 @@ export function loadState(db) {
       ...(n.key ? { key: n.key } : {}),
       ...(n.resident_id ? { residentId: n.resident_id } : {}),
       ...(n.truck_id ? { truckId: n.truck_id } : {}),
+      ...(n.route_id ? { routeId: n.route_id } : {}),
       ...(n.link_json ? { link: JSON.parse(n.link_json) } : {}),
       ...(n.photo ? { photo: n.photo } : {}),
       readBy,
@@ -171,6 +187,7 @@ export function loadState(db) {
     routeName: x.route_name,
     stops: parse(x.stops_json, []),
     special: Boolean(x.special),
+    scheduleId: x.schedule_id ?? null,
     results: Object.fromEntries(
       records
         .filter((c) => c.run_id === x.id)
@@ -195,6 +212,7 @@ export function loadState(db) {
     reason: f.reason,
     reasonText: f.reason_text ?? '',
     reportId: f.report_id,
+    routeId: f.route_id ?? null,
     submittedAt: f.submitted_at,
     updatedAt: f.updated_at,
   }))
@@ -299,7 +317,12 @@ export function saveState(db, state) {
     db.exec('DELETE FROM routes; DELETE FROM route_stops;')
     const addRoute = db.prepare('INSERT INTO routes (id, name, short_name, start_time, coordinates_verified) VALUES (?,?,?,?,?)')
     const addStop = db.prepare('INSERT INTO route_stops (id, route_id, seq, name, purok, households, lat, lng) VALUES (?,?,?,?,?,?,?,?)')
+    db.exec('DELETE FROM route_schedules')
+    const addSchedule = db.prepare(
+      'INSERT INTO route_schedules (id, route_id, seq, label, days_json, start_time, end_time, active, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+    )
     for (const r of state.routes) {
+      ;(r.schedules ?? []).forEach((x, i) => addSchedule.run(x.id, r.id, i, x.label ?? '', json(x.days ?? []), x.startTime ?? null, x.endTime ?? null, x.active === false ? 0 : 1, x.createdAt ?? new Date().toISOString()))
       addRoute.run(r.id, r.name, r.shortName ?? '', r.startTime ?? '', r.coordinatesVerified ? 1 : 0)
       r.stops.forEach((s, i) => addStop.run(s.id, r.id, i, s.name, s.purok, s.households, s.coords[0], s.coords[1]))
     }
@@ -314,28 +337,28 @@ export function saveState(db, state) {
 
     db.exec('DELETE FROM residents')
     const addResident = db.prepare(
-      'INSERT INTO residents (id, name, initials, email, phone, address, purok, household_id, prefs_json, created_at, photo) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO residents (id, name, initials, email, phone, address, purok, household_id, prefs_json, created_at, photo, route_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
     )
     for (const x of state.residents)
-      addResident.run(x.id, x.name, x.initials ?? '', x.email || null, x.phone ?? '', x.address ?? '', x.purok ?? '', x.householdId ?? '', json(x.prefs ?? {}), x.createdAt ?? null, x.photo ?? null)
+      addResident.run(x.id, x.name, x.initials ?? '', x.email || null, x.phone ?? '', x.address ?? '', x.purok ?? '', x.householdId ?? '', json(x.prefs ?? {}), x.createdAt ?? null, x.photo ?? null, x.routeId ?? null)
 
     db.exec('DELETE FROM reports; DELETE FROM report_history;')
     const addReport = db.prepare(
-      'INSERT INTO reports (id, resident_id, resident_name, resident_phone, category, location, description, photo, sms_updates, status, submitted_at, admin_response) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO reports (id, resident_id, resident_name, resident_phone, category, location, description, photo, sms_updates, status, submitted_at, admin_response, route_id, truck_id, run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     )
     const addHistory = db.prepare('INSERT INTO report_history (report_id, seq, at, text) VALUES (?,?,?,?)')
     for (const x of state.reports) {
-      addReport.run(x.id, x.residentId, x.residentName ?? '', x.residentPhone ?? null, x.category, x.location, x.description ?? '', x.photo ?? null, x.smsUpdates ? 1 : 0, x.status, x.submittedAt, x.adminResponse ?? null)
+      addReport.run(x.id, x.residentId, x.residentName ?? '', x.residentPhone ?? null, x.category, x.location, x.description ?? '', x.photo ?? null, x.smsUpdates ? 1 : 0, x.status, x.submittedAt, x.adminResponse ?? null, x.routeId ?? null, x.truckId ?? null, x.runId ?? null)
       ;(x.history ?? []).forEach((h, i) => addHistory.run(x.id, i, h.at, h.text))
     }
 
     db.exec('DELETE FROM notifications; DELETE FROM notification_reads;')
     const addNote = db.prepare(
-      'INSERT INTO notifications (id, audience, priority, title, body, time, zone, kind, key, resident_id, link_json, photo, truck_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO notifications (id, audience, priority, title, body, time, zone, kind, key, resident_id, link_json, photo, truck_id, route_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     )
     const addRead = db.prepare('INSERT INTO notification_reads (notification_id, user_key) VALUES (?,?)')
     for (const n of state.notifications) {
-      addNote.run(n.id, n.audience, n.priority ?? 'low', n.title, n.body ?? '', n.time, n.zone ?? null, n.kind ?? null, n.key ?? null, n.residentId ?? null, json(n.link), n.photo ?? null, n.truckId ?? null)
+      addNote.run(n.id, n.audience, n.priority ?? 'low', n.title, n.body ?? '', n.time, n.zone ?? null, n.kind ?? null, n.key ?? null, n.residentId ?? null, json(n.link), n.photo ?? null, n.truckId ?? null, n.routeId ?? null)
       for (const k of new Set(n.readBy ?? [])) addRead.run(n.id, k)
     }
 
@@ -345,13 +368,13 @@ export function saveState(db, state) {
 
     db.exec('DELETE FROM collection_runs; DELETE FROM collection_records;')
     const addRun = db.prepare(
-      'INSERT INTO collection_runs (id, date, status, started_at, ended_at, started_by, truck_id, driver_id, driver_name, route_id, route_name, stops_json, special) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO collection_runs (id, date, status, started_at, ended_at, started_by, truck_id, driver_id, driver_name, route_id, route_name, stops_json, special, schedule_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     )
     const addRecord = db.prepare(
       'INSERT INTO collection_records (run_id, stop_id, status, note, recorded_at, recorded_by, recorded_by_name, bags, sim_at) VALUES (?,?,?,?,?,?,?,?,?)',
     )
     for (const x of state.runs) {
-      addRun.run(x.id, x.date, x.status, x.startedAt, x.endedAt ?? null, x.startedBy, x.truckId ?? null, x.driverId ?? null, x.driverName ?? '', x.routeId ?? null, x.routeName ?? '', json(x.stops), x.special ? 1 : 0)
+      addRun.run(x.id, x.date, x.status, x.startedAt, x.endedAt ?? null, x.startedBy, x.truckId ?? null, x.driverId ?? null, x.driverName ?? '', x.routeId ?? null, x.routeName ?? '', json(x.stops), x.special ? 1 : 0, x.scheduleId ?? null)
       for (const [stopId, c] of Object.entries(x.results))
         addRecord.run(x.id, stopId, c.status, c.note ?? '', c.at, c.by, c.byName ?? '', Number.isFinite(c.bags) ? c.bags : null, Number.isFinite(c.simAt) ? Math.round(c.simAt) : null)
     }
@@ -359,10 +382,10 @@ export function saveState(db, state) {
     const bit = (v) => (v === null || v === undefined ? null : v ? 1 : 0)
     db.exec('DELETE FROM collection_feedback')
     const addFeedback = db.prepare(
-      'INSERT INTO collection_feedback (id, resident_id, resident_name, purok, date, run_id, will_dispose, truck_passed, disposed, reason, reason_text, report_id, submitted_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO collection_feedback (id, resident_id, resident_name, purok, date, run_id, will_dispose, truck_passed, disposed, reason, reason_text, report_id, submitted_at, updated_at, route_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     )
     for (const f of state.collectionFeedback ?? [])
-      addFeedback.run(f.id, f.residentId, f.residentName ?? '', f.purok ?? '', f.date, f.runId ?? null, f.willDispose ? 1 : 0, bit(f.truckPassed), bit(f.disposed), f.reason ?? null, f.reasonText ?? '', f.reportId ?? null, f.submittedAt, f.updatedAt)
+      addFeedback.run(f.id, f.residentId, f.residentName ?? '', f.purok ?? '', f.date, f.runId ?? null, f.willDispose ? 1 : 0, bit(f.truckPassed), bit(f.disposed), f.reason ?? null, f.reasonText ?? '', f.reportId ?? null, f.submittedAt, f.updatedAt, f.routeId ?? null)
 
     db.exec('DELETE FROM driver_issues')
     const addIssue = db.prepare(

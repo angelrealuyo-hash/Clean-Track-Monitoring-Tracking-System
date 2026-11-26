@@ -607,18 +607,18 @@ try {
       await pg.locator('.admin-page, .m-page').first().waitFor()
       await pg.waitForTimeout(200)
       const t = await pg.locator('body').innerText()
-      const hit = t.match(/Rizal|Taguig/i)
+      const hit = t.match(/Rizal|Hagonoy|Taguig/i)
       if (hit) hits.push(`${p}: ${hit[0]}`)
     }
     const signedOut = watch(await browser.newPage())
     for (const p of ['/', '/admin/login', '/resident/login', '/resident/register', '/driver/login']) {
       await signedOut.goto(B + p)
       await signedOut.waitForTimeout(300)
-      const hit = (await signedOut.locator('body').innerText()).match(/Rizal|Taguig/i)
+      const hit = (await signedOut.locator('body').innerText()).match(/Rizal|Hagonoy|Taguig/i)
       if (hit) hits.push(`${p}: ${hit[0]}`)
     }
     await signedOut.close()
-    check('No "Rizal" or "Taguig" on any screen (26 screens)', hits.length === 0, hits.join('; '))
+    check('No barangay or city name ("Rizal", "Hagonoy", "Taguig") on any screen (26 screens)', hits.length === 0, hits.join('; '))
   })
 
   await step('Responsive and no bin wording', async () => {
