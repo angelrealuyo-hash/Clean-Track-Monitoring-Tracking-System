@@ -122,3 +122,24 @@
   padding: 6px 12px;
   font-size: 13px;
 }
+
+/* Route picker in the page header and the schedule day checkboxes. */
+.routes-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ct-text-muted);
+}
+
+.routes-picker .ct-input {
+  width: auto;
+  min-width: 180px;
+}
+
+.route-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}

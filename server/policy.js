@@ -43,8 +43,13 @@ import {
   routeOfResident,
   schedulesOf,
   truckForResident,
+  anyRouteCollects,
+  collectionsOn,
+  isRouteCollectionDate,
+  routeDaysLabel,
+  usesOwnSchedules,
 } from '../src/store/fleet.js'
-import { COLLECTION, WEEK_DAYS, exceptionKinds, exceptionOn, isCollectionDate, isCollectionDay, isPickupDate, scheduleLabel } from '../src/data/schedule.js'
+import { COLLECTION, WEEK_DAYS, exceptionKinds, exceptionOn, isCollectionDay, scheduleLabel } from '../src/data/schedule.js'
 import { barangay } from '../src/data/barangay.js'
 import { feedbackReasons } from '../src/data/collectionFeedback.js'
 import { crewRoles } from '../src/data/crew.js'
@@ -576,19 +581,31 @@ export function prepareAction(state, user, action) {
     // ---------- Collection runs (each truck has its own) ----------
     case 'run/start': {
       const truck = truckFor(p.truckId)
-      if (user.role === 'driver' && !isCollectionDay(todayName()))
-        fail(`No collection today. Regular routes run on ${scheduleLabel} only.`, 409)
-      if (user.role === 'driver' && !isPickupDate(todayISO(), state.scheduleExceptions))
-        fail(`No collection today: ${exceptionOn(todayISO(), state.scheduleExceptions).reason}.`, 409)
-      if (isOutOfService(truck.status)) fail(`Truck ${truck.id} is ${outOfServiceWord(truck.status)}. The route cannot start.`, 409)
       const route = routeOfTruck(state, truck.id)
+      const today = todayISO()
+      // Drivers start trips only on their route's collection days (its own
+      // schedules; a route without schedules: the barangay-wide days).
+      if (user.role === 'driver' && route && !isRouteCollectionDate(state, route, today))
+        fail(`No collection today. ${route.name} collects on ${routeDaysLabel(route)}.`, 409)
+      if (user.role === 'driver' && exceptionOn(today, state.scheduleExceptions))
+        fail(`No collection today: ${exceptionOn(today, state.scheduleExceptions).reason}.`, 409)
+      if (isOutOfService(truck.status)) fail(`Truck ${truck.id} is ${outOfServiceWord(truck.status)}. The route cannot start.`, 409)
       if (!route) fail(`Truck ${truck.id} has no route. Assign a route first.`, 409)
       if (!route.stops.some(isCollectionStop)) fail('The route has no pickup points.', 409)
       // Optional: which of the route's schedules this trip is for. A route may
       // have several trips a day, but one per schedule per day.
       let scheduleId = null
-      if (p.scheduleId !== undefined && p.scheduleId !== null && p.scheduleId !== '') {
-        const found = findSchedule(state, p.scheduleId)
+      let wanted = p.scheduleId
+      const openRun = state.runs.find((r) => r.id === activeRunIdOf(state, truck.id))
+      if ((wanted === undefined || wanted === null || wanted === '') && usesOwnSchedules(route) && !(openRun && openRun.date === today)) {
+        // No schedule named (older Driver screen): today's first collection
+        // of this route that has no trip yet.
+        const slot = collectionsOn(state, route, today).find((c) => !state.runs.some((r) => r.date === today && r.scheduleId === c.scheduleId))
+        if (slot) wanted = slot.scheduleId
+        else if (user.role === 'driver') fail(`Every collection of ${route.name} today already has a trip.`, 409)
+      }
+      if (wanted !== undefined && wanted !== null && wanted !== '') {
+        const found = findSchedule(state, wanted)
         if (!found) fail('That schedule does not exist.', 404)
         if (found.route.id !== route.id) fail(`That schedule belongs to ${found.route.name}, not ${truck.id}'s route (${route.name}).`, 409)
         const { schedule } = found
@@ -687,7 +704,7 @@ export function prepareAction(state, user, action) {
     case 'schedule/addException': {
       const date = String(p.date ?? '')
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00`))) fail('Choose a valid date.')
-      if (!isCollectionDate(date)) fail(`Only ${scheduleLabel} have pickups, so only those dates can be suspended.`)
+      if (!anyRouteCollects(state, date)) fail('No route collects on that date, so it cannot be suspended.')
       if (date < todayISO()) fail('Choose today or a future date.')
       return out({ date, kind: oneOf(p.kind, Object.keys(exceptionKinds), 'Type'), reason: str(p.reason, 'Reason', { min: 3, max: 80 }) })
     }
@@ -732,8 +749,12 @@ export function prepareAction(state, user, action) {
       const resident = state.residents.find((r) => r.id === user.refId)
       if (!resident) fail('Your account was not found.', 404)
       // Answers are always for TODAY, and only on an official collection day.
-      if (!isCollectionDay(todayName())) fail(`There is no garbage pickup today (pickup days: ${scheduleLabel}).`, 409)
-      if (!isPickupDate(todayISO(), state.scheduleExceptions)) fail('There is no garbage pickup today (collection suspended).', 409)
+      // Their route's collection days (chosen route; not chosen yet: the
+      // route serving their purok; no route at all: the barangay-wide days).
+      const residentRoute = routeOfResident(state, resident) ?? routeOfTruck(state, truckForResident(state, resident)?.id)
+      const collects = residentRoute ? isRouteCollectionDate(state, residentRoute, todayISO()) : isCollectionDay(todayName())
+      if (!collects) fail(`There is no garbage pickup today (pickup days: ${residentRoute ? routeDaysLabel(residentRoute) : scheduleLabel}).`, 409)
+      if (exceptionOn(todayISO(), state.scheduleExceptions)) fail('There is no garbage pickup today (collection suspended).', 409)
       if (phHolidayOn(todayISO())) fail(`There is no garbage pickup today (${phHolidayOn(todayISO()).name}).`, 409)
       const yesNo = (v, label) => {
         if (v === null || v === undefined) return null

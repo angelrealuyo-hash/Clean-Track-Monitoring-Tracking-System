@@ -12,6 +12,7 @@ import SignOutConfirm from '../../components/SignOutConfirm.jsx'
 import { priorityMeta } from '../../store/selectors.js'
 import { formatDateTime } from '../../utils/format.js'
 import TopbarDropdown from './TopbarDropdown.jsx'
+import ViewingTruckSelect from './ViewingTruckSelect.jsx'
 import { adminNavGroups, findNavItem } from './adminNav.js'
 import './AdminLayout.css'
 
@@ -140,6 +141,7 @@ export default function AdminLayout() {
             <strong>{current?.label ?? 'Admin'}</strong>
           </nav>
           <div className="admin-topbar__right">
+            <ViewingTruckSelect />
             <StatusBadge tone="green">Simulated Demo Mode</StatusBadge>
             <TopbarDropdown
               open={dropdown === 'notifications'}

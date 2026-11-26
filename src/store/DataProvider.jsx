@@ -11,11 +11,25 @@ import { useLocation } from 'react-router-dom'
 import { DataContext } from './dataContext.js'
 import { dataReducer } from './dataReducer.js'
 import { userKeyOf } from './view.js'
+import { truckById, withLegacy } from './fleet.js'
+import { forViewingTruck } from './viewingTruck.js'
 import { useAuth } from '../auth/authContext.js'
 import { useToast } from '../components/toast/toastContext.js'
 import { api } from '../api/client.js'
 
 const ROLES = ['admin', 'resident', 'driver']
+
+// Office only: the truck the truck-specific screens show (Live Tracking,
+// Collection Monitoring, Routes & Schedules, Collector's Management). Kept in
+// this browser only, as a convenience; it never changes any record.
+const FOCUS_KEY = 'cleantrack.admin.viewingTruck'
+const readFocus = () => {
+  try {
+    return localStorage.getItem(FOCUS_KEY)
+  } catch {
+    return null
+  }
+}
 
 export default function DataProvider({ children }) {
   const { pathname } = useLocation()
@@ -80,12 +94,27 @@ export default function DataProvider({ children }) {
   }, [key, token, load])
 
   const ready = store.key === key && store.status === 'ready'
-  const data = ready ? store.data : null
+  const [focusTruckId, setFocus] = useState(readFocus)
+  const setViewingTruck = useCallback((id) => {
+    setFocus(id)
+    try {
+      localStorage.setItem(FOCUS_KEY, id)
+    } catch {
+      // Private window or blocked storage: the choice lasts until reload.
+    }
+  }, [])
+  const raw = ready ? store.data : null
+  // The office sees the single-truck fields for the truck it chose to view.
+  const data = useMemo(
+    () => (raw && role === 'admin' && focusTruckId && truckById(raw, focusTruckId) ? withLegacy(raw, focusTruckId) : raw),
+    [raw, role, focusTruckId],
+  )
   const user = useMemo(() => (role && session ? { role, refId: role === 'admin' ? 'ADMIN' : session.id } : null), [role, session])
 
   const dispatch = useCallback(
-    async (action) => {
+    async (sent) => {
       if (!key || !store.data || store.key !== key) return { ok: false, error: 'Not signed in.' }
+      const action = role === 'admin' ? forViewingTruck(sent, data) : sent
       const forKey = key
       // Read state is per person: tag it with this user (the server does the same).
       const local = action.type.startsWith('notification/mark') ? { ...action, payload: { ...action.payload, userKey: userKeyOf(user) } } : action
@@ -107,7 +136,7 @@ export default function DataProvider({ children }) {
         return { ok: false, error: err.message }
       }
     },
-    [key, token, store, user, handleError, toast, load],
+    [key, token, store, user, handleError, toast, load, role, data],
   )
 
   const value = useMemo(
@@ -119,8 +148,11 @@ export default function DataProvider({ children }) {
       token,
       dispatch,
       reload: load,
+      // Office: which truck the truck-specific screens show.
+      viewingTruckId: data?.truck?.id ?? null,
+      setViewingTruck,
     }),
-    [data, key, store, token, dispatch, load],
+    [data, key, store, token, dispatch, load, setViewingTruck],
   )
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>
 }

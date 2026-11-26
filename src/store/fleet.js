@@ -14,7 +14,7 @@
 // "focus" truck: a driver's own truck, the truck serving a resident's purok,
 // or (admin) the first truck that has a route. They are derived, never saved.
 import { IDLE_CONTROL, isCollectionStop } from '../services/trackingSimulation.js'
-import { WEEK_DAYS, dayOfDate } from '../data/schedule.js'
+import { COLLECTION_DAYS, DEFAULT_WINDOW, WEEK_DAYS, dayOfDate, isCollectionDay } from '../data/schedule.js'
 import { manilaMoment, to24h } from '../utils/format.js'
 
 export const IDLE_SESSION = Object.freeze({ simulation: IDLE_CONTROL, activeRunId: null })
@@ -93,6 +93,42 @@ export const scheduleStartMoment = (schedule, iso) => manilaMoment(iso, to24h(sc
 
 /** Weekday names in calendar order, without duplicates. */
 export const orderDays = (days) => WEEK_DAYS.filter((d) => days.includes(d))
+
+/** '04:00 AM - 06:00 AM', or 'From 08:00 PM' when only the start is known. */
+export const windowOf = (x) => (x.endTime ? `${x.startTime} - ${x.endTime}` : `From ${x.startTime}`)
+
+// A route's collections on a Manila date. A route with its own schedules uses
+// them (active ones only). A route with no schedules yet uses the
+// barangay-wide default weekly schedule (Monday, Wednesday and Friday).
+// Returns [{ scheduleId, label, startTime, endTime, window }], earliest first.
+export function collectionsOn(state, route, iso) {
+  if (route && schedulesOf(route).length) {
+    return schedulesOnDate(route, iso).map((x) => ({ scheduleId: x.id, label: x.label ?? '', startTime: x.startTime, endTime: x.endTime ?? null, window: windowOf(x) }))
+  }
+  const day = dayOfDate(iso)
+  if (!isCollectionDay(day)) return []
+  const window = (state.weeklySchedule ?? []).find((d) => d.day === day)?.window ?? DEFAULT_WINDOW
+  const [startTime, endTime] = window.split(' - ')
+  return [{ scheduleId: null, label: '', startTime, endTime: endTime ?? null, window }]
+}
+export const isRouteCollectionDate = (state, route, iso) => collectionsOn(state, route, iso).length > 0
+export const usesOwnSchedules = (route) => schedulesOf(route).length > 0
+
+/** The route's collection days in calendar order. */
+export function routeDays(route) {
+  if (!usesOwnSchedules(route)) return [...COLLECTION_DAYS]
+  return orderDays([...new Set(schedulesOf(route).filter((x) => x.active !== false).flatMap((x) => x.days))])
+}
+
+/** 'Monday, Wednesday and Friday' */
+export function daysLabel(days) {
+  if (!days.length) return 'no collection days set'
+  return days.length === 1 ? days[0] : `${days.slice(0, -1).join(', ')} and ${days.at(-1)}`
+}
+export const routeDaysLabel = (route) => daysLabel(routeDays(route))
+
+/** Does any route collect on this Manila date? (for barangay-wide suspensions) */
+export const anyRouteCollects = (state, iso) => routesOf(state).some((r) => isRouteCollectionDate(state, r, iso)) || (routesOf(state).length === 0 && isCollectionDay(dayOfDate(iso)))
 
 // ---------- Residents and their route ----------
 /** The route a resident chose (null = not chosen yet; never guessed). */

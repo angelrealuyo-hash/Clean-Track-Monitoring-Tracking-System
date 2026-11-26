@@ -234,6 +234,25 @@
   margin-left: auto;
 }
 
+.viewing-truck {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ct-text-muted);
+}
+
+.viewing-truck__label {
+  font-weight: 600;
+}
+
+.viewing-truck__select {
+  width: auto;
+  max-width: 240px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
 .admin-topbar__bell {
   position: relative;
 }
@@ -552,6 +571,14 @@ button.admin-avatar--link {
 
   .admin-breadcrumb > :not(:last-child) {
     display: none;
+  }
+
+  .viewing-truck__label {
+    display: none;
+  }
+
+  .viewing-truck__select {
+    max-width: 150px;
   }
 
   .admin-topbar__right .status-badge {

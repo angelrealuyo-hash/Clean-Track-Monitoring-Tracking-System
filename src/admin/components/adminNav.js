@@ -7,6 +7,7 @@ import {
   Route,
   TriangleAlert,
   Truck,
+  UserRound,
   Users,
 } from 'lucide-react'
 
@@ -22,6 +23,7 @@ export const adminNavGroups = [
     { to: '/admin/collection', label: 'Collection Monitoring', icon: ClipboardCheck },
   ],
   [
+    { to: '/admin/residents', label: 'Residents', icon: UserRound },
     { to: '/admin/resident-reports', label: 'Resident Reports', icon: TriangleAlert, badge: 'reports' },
     { to: '/admin/notifications', label: 'Notifications', icon: Bell, badge: 'notifications' },
     { to: '/admin/analytics', label: 'Reports & Analytics', icon: ChartColumn },

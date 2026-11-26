@@ -9,6 +9,8 @@ import EditRouteModal from '../components/routes/EditRouteModal.jsx'
 import EditStopModal from '../components/routes/EditStopModal.jsx'
 import EditScheduleModal from '../components/routes/EditScheduleModal.jsx'
 import AddStopModal from '../components/routes/AddStopModal.jsx'
+import AddRouteModal from '../components/routes/AddRouteModal.jsx'
+import RouteSchedulesCard from '../components/routes/RouteSchedulesCard.jsx'
 import ConfirmModal from '../../components/ConfirmModal.jsx'
 import { stopStatusMeta } from '../../store/selectors.js'
 import StatusBadge from '../../components/StatusBadge.jsx'
@@ -18,25 +20,42 @@ import { useToast } from '../../components/toast/toastContext.js'
 import { STATUS_LABELS, STATUS_TONES, isCollectionStop } from '../../services/trackingSimulation.js'
 import { barangay } from '../../data/barangay.js'
 import { todayName } from '../../utils/format.js'
-import { isCollectionDay, scheduleLabel } from '../../data/schedule.js'
+import { isCollectionDay } from '../../data/schedule.js'
+import { residentsOfRoute, routeById, routeDays, routeDaysLabel, truckOfRoute, usesOwnSchedules } from '../../store/fleet.js'
 import '../components/AdminPage.css'
 import './RoutesSchedulesPage.css'
 
 const STOPS_PREVIEW = 5
 
-// PDF pages 21-24. One route, driven by the barangay's one truck.
+// PDF pages 21-24. The barangay's collection routes (six in Barangay
+// Hagonoy), each with its own dedicated truck, stops and collection schedules.
 export default function RoutesSchedulesPage() {
-  const { data, dispatch } = useData()
-  const { state: sim, progress } = useTracking()
+  const { data, dispatch, setViewingTruck } = useData()
+  const tracking = useTracking()
   const toast = useToast()
-  const [modal, setModal] = useState(null) // { type: 'route' } | { type: 'stop', stop, number } | { type: 'day', entry }
+  const [modal, setModal] = useState(null) // { type: 'route' } | { type: 'stop', stop, number } | { type: 'day', entry } | { type: 'addRoute' } | { type: 'deleteRoute' }
 
-  const { route, truck, drivers, weeklySchedule } = data
-  const driver = drivers.find((d) => d.id === truck.driverId)
+  const { drivers, weeklySchedule } = data
+  // The route shown: chosen here, else the viewing truck's route.
+  const [routeId, setRouteId] = useState(data.route?.id ?? data.routes?.[0]?.id)
+  const route = routeById(data, routeId) ?? data.route
+  const truck = truckOfRoute(data, route.id)
+  const driver = truck ? drivers.find((d) => d.id === truck.driverId) : null
+  // Live (simulated) progress belongs to the viewing truck; other routes show none.
+  const live = Boolean(truck) && truck.id === data.truck?.id
+  const sim = live ? tracking.state : { status: 'idle' }
+  const progress = live ? tracking.progress : null
+  const pickRoute = (id) => {
+    setRouteId(id)
+    const owner = truckOfRoute(data, id)
+    if (owner) setViewingTruck(owner.id)
+  }
+  const residentCount = residentsOfRoute(data, route.id).length
   const collectionStops = route.stops.filter(isCollectionStop)
   const totalHouseholds = collectionStops.reduce((n, s) => n + s.households, 0)
   const puroks = [...new Set(collectionStops.map((s) => s.purok))]
-  const collectionDays = weeklySchedule.filter((d) => isCollectionDay(d.day)).length
+  const days = routeDays(route)
+  const collectionDays = days.length
   const simRunning = sim.status === 'running' || sim.status === 'paused'
   const today = todayName()
   const close = () => setModal(null)
@@ -56,9 +75,22 @@ export default function RoutesSchedulesPage() {
       <PageHeader
         title="Routes & Schedules"
         badge="Barangay Operations"
-        subtitle="Collection route, stop order, and the weekly collection timetable"
+        subtitle="Collection routes, their stops, schedules and dedicated trucks"
         actions={
           <>
+            <label className="routes-picker">
+              <span>Route</span>
+              <select className="ct-input" aria-label="Route" value={route.id} onChange={(e) => pickRoute(e.target.value)}>
+                {(data.routes ?? []).map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" className="ct-btn ct-btn--secondary" onClick={() => setModal({ type: 'addRoute' })}>
+              <RouteIcon size={16} /> Add Route
+            </button>
             <button type="button" className="ct-btn ct-btn--secondary" onClick={toggleAll} aria-pressed={everythingShown}>
               <List size={16} /> {everythingShown ? 'Show Less' : 'Show All'}
             </button>
@@ -80,7 +112,7 @@ export default function RoutesSchedulesPage() {
           <span>Departs {route.stops[0]?.name}</span>
         </StatCard>
         <StatCard label="Collection Days" icon={CalendarDays} value={collectionDays} unit="days / week">
-          <span>{scheduleLabel} · today {isCollectionDay(today) ? 'is a collection day' : 'no collection'}</span>
+          <span>{routeDaysLabel(route)} · today {days.includes(today) ? 'is a collection day' : 'no collection'}</span>
         </StatCard>
       </section>
 
@@ -90,7 +122,7 @@ export default function RoutesSchedulesPage() {
             <div className="ct-card__header">
               <div>
                 <h2>Collection Stops Sequence</h2>
-                <p>Driving order for {truck.id}. Depots stay first and last.</p>
+                <p>Driving order for {truck ? truck.id : 'this route (no truck yet)'}. Depots stay first and last.</p>
               </div>
               <button type="button" className="ct-btn ct-btn--soft routes-add" onClick={() => setModal({ type: 'add' })}>
                 <MapPinPlus size={15} /> Add Pickup Point
@@ -193,11 +225,16 @@ export default function RoutesSchedulesPage() {
             />
           </article>
 
+          <RouteSchedulesCard route={route} />
+
           <article className="ct-card">
             <div className="ct-card__header">
               <div>
-                <h2>Weekly Collection Schedule</h2>
-                <p>Official collection days: {scheduleLabel} only. You can change their pickup times. Residents and the driver see this.</p>
+                <h2>Barangay Default Schedule</h2>
+                <p>
+                  Used by routes with no schedules of their own{usesOwnSchedules(route) ? ' (not this route)' : ''}: Monday, Wednesday and Friday.
+                  You can change their pickup times.
+                </p>
               </div>
             </div>
             <div className="ct-card__body">
@@ -302,15 +339,20 @@ export default function RoutesSchedulesPage() {
           <DetailSection icon={Truck} title="Assigned Fleet">
             <dl className="ct-kv">
               <dt>Vehicle</dt>
-              <dd>
-                {truck.id} · {truck.plateNumber}
-              </dd>
+              <dd>{truck ? `${truck.id} · ${truck.plateNumber}` : 'No truck yet'}</dd>
               <dt>Driver</dt>
               <dd>{driver?.name ?? 'Unassigned'}</dd>
+              <dt>Residents</dt>
+              <dd>{residentCount} chose this route</dd>
             </dl>
             <p>
-              <Link to="/admin/truck">Change truck driver →</Link>
+              <Link to="/admin/truck">{truck ? 'Change truck or driver →' : 'Assign a truck in Truck Management →'}</Link>
             </p>
+            {!truck && residentCount === 0 && (
+              <button type="button" className="ct-btn ct-btn--danger" onClick={() => setModal({ type: 'deleteRoute' })}>
+                <Trash2 size={15} /> Delete Route
+              </button>
+            )}
           </DetailSection>
 
           <DetailSection icon={MapPin} title="Collection Progress (simulated)">
@@ -327,7 +369,7 @@ export default function RoutesSchedulesPage() {
 
           {!driver && (
             <div className="ct-alert ct-alert--warning" style={{ marginTop: 14 }}>
-              <TriangleAlert size={16} /> The truck has no driver assigned.
+              <TriangleAlert size={16} /> {truck ? 'The truck has no driver assigned.' : 'This route has no truck yet.'}
             </div>
           )}
         </DetailPanel>
@@ -339,7 +381,7 @@ export default function RoutesSchedulesPage() {
           simRunning={simRunning}
           onClose={close}
           onSave={(patch) => {
-            dispatch({ type: 'route/update', payload: patch }).then((res) => {
+            dispatch({ type: 'route/update', payload: { ...patch, routeId: route.id } }).then((res) => {
               if (!res.ok) return
               toast('Route saved')
               close()
@@ -407,6 +449,39 @@ export default function RoutesSchedulesPage() {
             })
           }}
         />
+      )}
+      {modal?.type === 'addRoute' && (
+        <AddRouteModal
+          routes={data.routes ?? []}
+          onClose={close}
+          onSave={(form) => {
+            dispatch({ type: 'route/add', payload: form }).then((res) => {
+              if (!res.ok) return
+              const added = res.data.routes.find((r) => r.name === form.name)
+              if (added) setRouteId(added.id)
+              toast(`${form.name} added. Add its pickup points and schedules, then assign its truck.`)
+              close()
+            })
+          }}
+        />
+      )}
+      {modal?.type === 'deleteRoute' && (
+        <ConfirmModal
+          title={`Delete ${route.name}?`}
+          confirmLabel="Delete Route"
+          onClose={close}
+          onConfirm={() =>
+            dispatch({ type: 'route/delete', payload: { id: route.id } }).then((res) => {
+              if (!res.ok) return
+              toast(`${route.name} deleted`)
+              setRouteId(data.route?.id)
+            })
+          }
+        >
+          <p>
+            <strong>{route.name}</strong>, its stops and its schedules will be removed. Past collection runs keep their copy of the route.
+          </p>
+        </ConfirmModal>
       )}
     </div>
   )

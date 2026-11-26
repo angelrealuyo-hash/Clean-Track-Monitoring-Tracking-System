@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  ArrowRightLeft,
   CalendarClock,
   CircleCheck,
   Gauge,
@@ -21,46 +20,42 @@ import StatCard from '../components/StatCard.jsx'
 import DetailPanel, { DetailSection } from '../components/DetailPanel.jsx'
 import TruckFormModal from '../components/truck/TruckFormModal.jsx'
 import AssignDriverModal from '../components/truck/AssignDriverModal.jsx'
+import AssignRouteModal from '../components/truck/AssignRouteModal.jsx'
 import LogMaintenanceModal from '../components/truck/LogMaintenanceModal.jsx'
-import Modal from '../../components/Modal.jsx'
 import ConfirmModal from '../../components/ConfirmModal.jsx'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import { useData } from '../../store/dataContext.js'
-import { useTracking } from '../../tracking/trackingContext.js'
 import { useToast } from '../../components/toast/toastContext.js'
 import { truckStatusMeta } from '../../store/selectors.js'
-import { RESERVE_STATUSES, SERVICE_STATUSES, allTrucks, truckDeleteBlock } from '../../data/truck.js'
+import { routeById, simulationOf } from '../../store/fleet.js'
+import { RESERVE_STATUSES, allTrucks, statusesForTruck, truckDeleteBlock } from '../../data/truck.js'
 import { STATUS_LABELS } from '../../services/trackingSimulation.js'
 import { formatDate } from '../../utils/format.js'
 import '../components/AdminPage.css'
 import './TruckPage.css'
 
-// PDF pages 12-17. The barangay's trucks: one SERVICE truck runs the
-// collection route (Live Tracking, Driver app, shift roster), and any other
-// registered trucks are RESERVE trucks. A reserve truck can be made the
-// service truck, e.g. while the usual truck is under maintenance.
+// PDF pages 12-17. The barangay's garbage trucks. Each collection route has
+// one dedicated truck (Assign Route); each truck has its own driver on duty
+// (Assign Driver, from its shift roster), simulated GPS and maintenance.
 export default function TruckPage() {
   const { data, dispatch } = useData()
-  const { state: sim } = useTracking()
   const toast = useToast()
-  // { kind: 'add' | 'edit' | 'assign' | 'maintenance' | 'delete' | 'service', truckId }
+  // { kind: 'add' | 'edit' | 'route' | 'assign' | 'maintenance' | 'delete', truckId }
   const [modal, setModal] = useState(null)
-  const [selectedId, setSelectedId] = useState(data.truck.id)
+  const [selectedId, setSelectedId] = useState(data.truck?.id)
 
-  const { drivers, route } = data
-  const service = data.truck
+  const { drivers } = data
   const trucks = allTrucks(data)
-  // Falls back to the service truck when the selected one was deleted.
-  const truck = trucks.find((t) => t.id === selectedId) ?? service
-  const isService = truck.id === service.id
-  const statusesFor = (t) => (t.id === service.id ? SERVICE_STATUSES : RESERVE_STATUSES)
-  const driverOf = (t) => (t.id === service.id ? drivers.find((d) => d.id === t.driverId) : null)
+  // Falls back to the first truck when the selected one was deleted.
+  const truck = trucks.find((t) => t.id === selectedId) ?? trucks[0]
+  const routeOf = (t) => routeById(data, t.routeId)
+  const driverOf = (t) => drivers.find((d) => d.id === t.driverId)
+  const route = routeOf(truck)
   const driver = driverOf(truck)
   const status = truckStatusMeta[truck.status] ?? truckStatusMeta.active
   const lastService = truck.maintenance?.[0]
   const maintenance = truck.maintenance ?? []
-  const reserveCount = trucks.length - 1
-  const routeBusy = Boolean(data.activeRunId) || sim.status === 'running' || sim.status === 'paused'
+  const onRoutes = trucks.filter((t) => routeOf(t)).length
 
   const open = (kind, t = truck) => setModal({ kind, truckId: t.id })
   const close = () => setModal(null)
@@ -73,19 +68,12 @@ export default function TruckPage() {
       close()
     })
 
-  const serviceBlock = (t) => {
-    if (t.id === service.id) return null
-    if (t.status !== 'active') return `Set ${t.id} to Active first.`
-    if (routeBusy) return 'End the route and stop the simulated truck first.'
-    return null
-  }
-
   return (
     <div className="admin-page">
       <PageHeader
         eyebrow={<>Fleet Operations / <b>Truck Management</b></>}
         title="Truck Management"
-        subtitle="The barangay's registered garbage collection trucks"
+        subtitle="The barangay's garbage trucks: one dedicated truck per collection route"
         actions={
           <>
             <button type="button" className="ct-btn ct-btn--secondary" onClick={() => open('maintenance')}>
@@ -101,7 +89,7 @@ export default function TruckPage() {
       <section className="ct-stats" aria-label="Truck summary">
         <StatCard label="Registered Trucks" icon={Truck} value={trucks.length} unit={trucks.length === 1 ? 'truck' : 'trucks'}>
           <span>
-            <b>{service.id}</b> on the route{reserveCount > 0 && <> · {reserveCount} reserve</>}
+            <b>{onRoutes}</b> on a route{trucks.length - onRoutes > 0 && <> · {trucks.length - onRoutes} without a route</>}
           </span>
         </StatCard>
         <StatCard label="Vehicle Status" icon={CircleCheck} value={status.label} highlight tone={truck.status === 'active' ? 'green' : 'amber'}>
@@ -129,7 +117,7 @@ export default function TruckPage() {
                     <th>Truck ID / Plate</th>
                     <th>Vehicle Type</th>
                     <th>Assigned Driver</th>
-                    <th>Assignment</th>
+                    <th>Route</th>
                     <th>Status</th>
                     <th className="is-right">Actions</th>
                   </tr>
@@ -137,6 +125,7 @@ export default function TruckPage() {
                 <tbody>
                   {trucks.map((t) => {
                     const d = driverOf(t)
+                    const r = routeOf(t)
                     const meta = truckStatusMeta[t.status] ?? truckStatusMeta.active
                     const deleteBlock = truckDeleteBlock(data, t)
                     return (
@@ -171,10 +160,10 @@ export default function TruckPage() {
                               {d.name}
                             </div>
                           ) : (
-                            <em className="truck-muted">{t.id === service.id ? 'Unassigned' : '—'}</em>
+                            <em className="truck-muted">Unassigned</em>
                           )}
                         </td>
-                        <td>{t.id === service.id ? <span className="truck-role is-service">Service truck</span> : <span className="ct-tag">Reserve</span>}</td>
+                        <td>{r ? <span className="truck-role is-service">{r.name}</span> : <span className="ct-tag">No route</span>}</td>
                         <td>
                           <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
                         </td>
@@ -206,7 +195,7 @@ export default function TruckPage() {
                 Showing <strong>{trucks.length}</strong> registered barangay {trucks.length === 1 ? 'truck' : 'trucks'}
               </span>
               <span>
-                <Info size={12} /> Only the service truck runs the route
+                <Info size={12} /> One dedicated truck per route
               </span>
             </div>
           </article>
@@ -253,28 +242,19 @@ export default function TruckPage() {
           <DetailPanel
             icon={Truck}
             title={`${truck.id} · ${truck.plateNumber}`}
-            subtitle={`${truck.type} · ${isService ? 'Service truck' : 'Reserve truck'}`}
+            subtitle={`${truck.type} · ${route ? route.name : 'No route'}`}
             badge={<StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
             footer={
               <>
                 <button type="button" className="ct-btn ct-btn--secondary" onClick={() => open('edit')}>
                   <Pencil size={15} /> Edit Vehicle
                 </button>
-                {isService ? (
-                  <button type="button" className="ct-btn ct-btn--secondary" onClick={() => open('assign')}>
-                    <UserPlus size={15} /> Assign Driver
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="ct-btn ct-btn--secondary"
-                    onClick={() => open('service')}
-                    disabled={Boolean(serviceBlock(truck))}
-                    title={serviceBlock(truck) ?? `Put ${truck.id} on the route`}
-                  >
-                    <ArrowRightLeft size={15} /> Make Service Truck
-                  </button>
-                )}
+                <button type="button" className="ct-btn ct-btn--secondary" onClick={() => open('route')}>
+                  <RouteIcon size={15} /> Assign Route
+                </button>
+                <button type="button" className="ct-btn ct-btn--secondary is-wide" onClick={() => open('assign')}>
+                  <UserPlus size={15} /> Assign Driver
+                </button>
                 <button type="button" className="ct-btn ct-btn--primary is-wide" onClick={() => open('maintenance')}>
                   <Wrench size={15} /> Log Maintenance
                 </button>
@@ -307,27 +287,26 @@ export default function TruckPage() {
                   </div>
                 ) : (
                   <p>
-                    <em>{isService ? 'Unassigned' : 'None (reserve truck)'}</em>
+                    <em>Unassigned</em>
                   </p>
                 )}
               </div>
               <div>
                 <small>Assigned Route</small>
-                <p>{isService ? <strong>{route.name}</strong> : <em>Not on the route</em>}</p>
+                <p>{route ? <strong>{route.name}</strong> : <em>No route assigned</em>}</p>
               </div>
-              {isService ? (
+              {route ? (
                 <div>
                   <small>Current Location (simulated)</small>
                   <p>
-                    <MapPin size={13} /> {STATUS_LABELS[sim.status]} · <Link to="/admin/live-tracking">Open Live Tracking</Link>
+                    <MapPin size={13} /> {STATUS_LABELS[simulationOf(data, truck.id).status]} · <Link to="/admin/live-tracking">Open Live Tracking</Link>
                   </p>
                 </div>
-              ) : (
-                <div>
-                  <small>Collection Runs</small>
-                  <p>{(data.runs ?? []).filter((r) => r.truckId === truck.id).length} saved run(s)</p>
-                </div>
-              )}
+              ) : null}
+              <div>
+                <small>Collection Runs</small>
+                <p>{(data.runs ?? []).filter((r) => r.truckId === truck.id).length} saved run(s)</p>
+              </div>
             </DetailSection>
 
             <DetailSection icon={Wrench} title="Maintenance">
@@ -353,33 +332,44 @@ export default function TruckPage() {
           trucks={trucks}
           statuses={RESERVE_STATUSES}
           onClose={close}
-          onSave={(form) => run({ type: 'truck/add', payload: form }, `${form.id} added as a reserve truck`, () => setSelectedId(form.id))}
+          onSave={(form) => run({ type: 'truck/add', payload: form }, `${form.id} added`, () => setSelectedId(form.id))}
         />
       )}
       {modal?.kind === 'edit' && target && (
         <TruckFormModal
           truck={target}
           trucks={trucks}
-          statuses={statusesFor(target)}
+          statuses={statusesForTruck(target)}
           onClose={close}
           onSave={(patch) => run({ type: 'truck/update', payload: patch }, `${target.id} updated`)}
         />
       )}
-      {modal?.kind === 'assign' && (
+      {modal?.kind === 'route' && target && (
+        <AssignRouteModal
+          truck={target}
+          data={data}
+          onClose={close}
+          onSave={(routeId) => {
+            const name = routeById(data, routeId)?.name
+            run({ type: 'truck/assignRoute', payload: { id: target.id, routeId } }, name ? `${target.id} now runs ${name}` : `${target.id} has no route now`)
+          }}
+        />
+      )}
+      {modal?.kind === 'assign' && target && (
         <AssignDriverModal
-          truck={service}
+          truck={target}
           drivers={drivers}
           onClose={close}
           onSave={(driverId) => {
             const name = drivers.find((d) => d.id === driverId)?.name
-            run({ type: 'truck/assignDriver', payload: { driverId } }, name ? `${name} assigned to ${service.id}` : `${service.id} has no driver now`)
+            run({ type: 'truck/assignDriver', payload: { truckId: target.id, driverId } }, name ? `${name} assigned to ${target.id}` : `${target.id} has no driver now`)
           }}
         />
       )}
       {modal?.kind === 'maintenance' && target && (
         <LogMaintenanceModal
           truck={target}
-          statuses={statusesFor(target)}
+          statuses={statusesForTruck(target)}
           onClose={close}
           onSave={(record) => run({ type: 'truck/logMaintenance', payload: { ...record, truckId: target.id } }, `Maintenance logged for ${target.id}`)}
         />
@@ -399,40 +389,6 @@ export default function TruckPage() {
           </p>
           <p className="truck-muted">To keep the record, set the truck to Inactive instead.</p>
         </ConfirmModal>
-      )}
-      {modal?.kind === 'service' && target && (
-        <Modal
-          title={`Make ${target.id} the service truck?`}
-          icon={ArrowRightLeft}
-          onClose={close}
-          footer={
-            <>
-              <button type="button" className="ct-btn ct-btn--secondary" onClick={close}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="ct-btn ct-btn--primary"
-                onClick={() => run({ type: 'truck/setService', payload: { id: target.id } }, `${target.id} is now the service truck`)}
-              >
-                Make Service Truck
-              </button>
-            </>
-          }
-        >
-          <p>
-            <strong>{target.id}</strong> will run <strong>{route.name}</strong> and show on Live Tracking and in the Driver app.
-          </p>
-          <ul className="truck-swap-list">
-            <li>
-              The driver on duty{drivers.find((d) => d.id === service.driverId) ? ` (${drivers.find((d) => d.id === service.driverId).name})` : ''} and
-              the Morning/Afternoon shift collectors move to {target.id}.
-            </li>
-            <li>
-              {service.id} becomes a reserve truck with no driver. Its records and maintenance history are kept.
-            </li>
-          </ul>
-        </Modal>
       )}
     </div>
   )

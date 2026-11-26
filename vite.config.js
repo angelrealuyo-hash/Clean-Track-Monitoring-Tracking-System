@@ -15,7 +15,13 @@ function cleanTrackApi() {
       } catch {
         // No .env file: demo settings.
       }
-      const [{ default: express }, { createApi }] = await Promise.all([import('express'), import('./server/app.js')])
+      // The API is imported through a computed URL on purpose: Vite then does
+      // not treat the server files as part of this config, so editing server
+      // code does NOT restart the API (a restart runs pending database
+      // migrations on the real database). Restart `npm run dev` to load
+      // server changes, like any Node server.
+      const serverEntry = new URL('./server/app.js', import.meta.url).href
+      const [{ default: express }, { createApi }] = await Promise.all([import('express'), import(/* @vite-ignore */ serverEntry)])
       // CLEANTRACK_TICK_MS: how often automatic notifications run (tests use a short value).
       api = createApi({ tickMs: Number(process.env.CLEANTRACK_TICK_MS) || 15_000 })
       const app = express()
