@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom'
-import { isCollectionDay, isPickupDate, scheduleLabel } from '../../data/schedule.js'
-import { todayISO } from '../../utils/format.js'
+import { dayOfDate, exceptionOn } from '../../data/schedule.js'
+import { collectionsOn, routeDaysLabel } from '../../store/fleet.js'
+import { useFleetTracking } from '../../tracking/useFleetTracking.js'
+import { daysAgoISO, todayISO } from '../../utils/format.js'
 import {
   ArrowRight,
   CircleCheck,
@@ -48,13 +50,20 @@ export default function DashboardPage() {
   const recentActivity = data.notifications.filter((n) => n.audience === 'admin').slice(0, 3)
   const summary = error ? null : getCollectionSummary(route, progress)
   const today = todayName()
-  const todaysRun = data.weeklySchedule.find((d) => d.day === today)
-  // Next 3 pickup days after today, from Routes & Schedules.
-  const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  // The viewing truck's route: today's collections (its own schedules, or
+  // the barangay-wide days) and the next pickup days.
+  const todayIso = todayISO()
+  const suspended = exceptionOn(todayIso, data.scheduleExceptions)
+  const todays = collectionsOn(data, route, todayIso)
   const upcoming = [1, 2, 3, 4, 5, 6, 7]
-    .map((i) => data.weeklySchedule.find((d) => d.day === DAYS[(DAYS.indexOf(today) + i) % 7]))
-    .filter((d) => d && isCollectionDay(d.day))
+    .map((i) => daysAgoISO(-i))
+    .map((iso) => ({ day: dayOfDate(iso), first: collectionsOn(data, route, iso)[0] }))
+    .filter((x) => x.first)
     .slice(0, 3)
+  // Every truck on a route (simulated positions), for "Fleet Today".
+  const fleet = useFleetTracking(data)
+  const moving = fleet.filter((f) => f.state.status === 'running' || f.state.status === 'paused').length
+  const trucks = data.trucks ?? []
 
   return (
     <div className="admin-page dashboard">
@@ -78,10 +87,12 @@ export default function DashboardPage() {
 
       {/* Summary cards */}
       <section className="dashboard__stats" aria-label="Summary">
-        <StatCard label="Registered Trucks" icon={Truck} value={1 + (data.reserveTrucks?.length ?? 0)} unit={data.reserveTrucks?.length ? 'Trucks' : 'Truck'}>
+        <StatCard label="Registered Trucks" icon={Truck} value={trucks.length} unit={trucks.length === 1 ? 'Truck' : 'Trucks'}>
           <span>
-            <b>{truck.id}</b> · {truck.type} · on the route
-            {data.reserveTrucks?.length > 0 && <> · {data.reserveTrucks.length} reserve</>}
+            <b>{fleet.length}</b> on a route · {moving} moving (simulated)
+          </span>
+          <span>
+            Viewing <b>{truck.id}</b> · {truck.type}
           </span>
           <span>
             <StatusBadge tone={truckStatusMeta[truck.status].tone}>{truckStatusMeta[truck.status].label}</StatusBadge>
@@ -122,6 +133,62 @@ export default function DashboardPage() {
           </span>
         </StatCard>
       </section>
+
+      {/* Every truck on a route today (simulated GPS). */}
+      <article className="ct-card dashboard__fleet" aria-label="Fleet today">
+        <div className="ct-card__header">
+          <div>
+            <h2>Fleet Today</h2>
+            <p>Each route's dedicated truck, its collections today and its simulated progress.</p>
+          </div>
+          <Link to="/admin/live-tracking" className="ct-btn ct-btn--soft">
+            <MapPin size={15} /> All on the map
+          </Link>
+        </div>
+        <div className="ct-table-wrap">
+          <table className="ct-table">
+            <thead>
+              <tr>
+                <th>Truck</th>
+                <th>Route</th>
+                <th>Driver</th>
+                <th>Today</th>
+                <th>Simulated GPS</th>
+                <th>Stops</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fleet.length === 0 && (
+                <tr>
+                  <td colSpan={6}>
+                    <p className="ct-empty">No truck has a route yet.</p>
+                  </td>
+                </tr>
+              )}
+              {fleet.map((f) => {
+                const today = suspended ? [] : collectionsOn(data, f.route, todayIso)
+                return (
+                  <tr key={f.truck.id}>
+                    <td>
+                      <strong>{f.truck.id}</strong>
+                      <small className="ct-mono">{f.truck.plateNumber}</small>
+                    </td>
+                    <td>{f.route.name}</td>
+                    <td>{f.driver?.name ?? <em>Unassigned</em>}</td>
+                    <td>{today.length ? today.map((c) => c.window).join(' · ') : <span className="ct-tag">No collection</span>}</td>
+                    <td>
+                      <StatusBadge tone={STATUS_TONES[f.state.status]}>{STATUS_LABELS[f.state.status]}</StatusBadge>
+                    </td>
+                    <td>
+                      {f.progress.collected} / {f.progress.total}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      </article>
 
       <section className="dashboard__row">
         {/* Map */}
@@ -217,21 +284,21 @@ export default function DashboardPage() {
               <dd>{route.startTime}</dd>
               <dt>Today&apos;s collection</dt>
               <dd>
-                {isPickupDate(todayISO(), data.scheduleExceptions)
+                {todays.length && !suspended
                   ? 'Garbage collection day'
-                  : isCollectionDay(today)
+                  : todays.length
                     ? 'No collection (suspended)'
-                    : `No collection (${scheduleLabel} only)`}
+                    : `No collection (${routeDaysLabel(route)} only)`}
               </dd>
               <dt>Time window</dt>
-              <dd>{isPickupDate(todayISO(), data.scheduleExceptions) ? todaysRun?.window : '—'}</dd>
+              <dd>{todays.length && !suspended ? todays.map((c) => (c.label ? `${c.label}: ${c.window}` : c.window)).join(' · ') : '—'}</dd>
               <dt>Upcoming</dt>
               <dd>
                 {upcoming.length === 0
                   ? 'No other pickup days'
                   : upcoming.map((d) => (
                       <span key={d.day} className="dashboard__upcoming">
-                        {d.day}, {d.window.split(' - ')[0]}
+                        {d.day}, {d.first.startTime}
                       </span>
                     ))}
               </dd>

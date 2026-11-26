@@ -221,3 +221,8 @@
   display: block;
   font-weight: 500;
 }
+
+/* Fleet Today: every route's truck. */
+.dashboard__fleet {
+  margin-bottom: 16px;
+}

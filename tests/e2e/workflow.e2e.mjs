@@ -669,6 +669,15 @@ try {
     await nav("Collector's Management")
     check("B6 Viewing TRK-03: Collector's Management shows its roster", await seen(a.getByText('Who works on TRK-03')))
     await a.getByRole('combobox', { name: 'Viewing truck' }).selectOption('TRK-01')
+    // Every truck on one map (simulated); click a truck to see it in detail.
+    await nav('Live Tracking')
+    check('L1 Live Tracking lists every truck with a route', await seen(a.getByRole('button', { name: 'Show TRK-03 in detail' })))
+    await a.getByRole('button', { name: 'Show TRK-03 in detail' }).click()
+    check('L2 Clicking a truck shows it in detail (and it becomes the viewing truck)', (await seen(a.getByRole('article', { name: 'TRK-03 details' }))) && (await a.getByRole('combobox', { name: 'Viewing truck' }).inputValue()) === 'TRK-03')
+    await a.getByRole('combobox', { name: 'Viewing truck' }).selectOption('TRK-01')
+    await nav('Dashboard', 'Barangay Waste Management')
+    const fleetRows = await a.getByRole('article', { name: 'Fleet today' }).locator('tbody tr').allTextContents()
+    check('L3 Dashboard Fleet Today lists each route truck', fleetRows.some((t) => t.includes('TRK-01')) && fleetRows.some((t) => t.includes('TRK-03') && t.includes('E2E Route Two')))
     // Residents choose a route; the office can assign or change it.
     await nav('Residents')
     const pick = a.getByRole('combobox', { name: 'Route of Maria Clara Santos' })

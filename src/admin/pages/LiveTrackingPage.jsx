@@ -8,6 +8,7 @@ import SimulationControls from '../components/SimulationControls.jsx'
 import RouteProgressModal from '../components/RouteProgressModal.jsx'
 import LocationLogCard from '../components/LocationLogCard.jsx'
 import { useTracking } from '../../tracking/trackingContext.js'
+import { useFleetTracking } from '../../tracking/useFleetTracking.js'
 import { STATUS_LABELS, STATUS_TONES } from '../../services/trackingSimulation.js'
 import { useData } from '../../store/dataContext.js'
 import { formatCoords, formatTime, todayISO } from '../../utils/format.js'
@@ -18,8 +19,14 @@ import './LiveTrackingPage.css'
 // PDF pages 8-11 (Track, Live Tracking, View Route)
 export default function LiveTrackingPage() {
   const { route, state, progress, error, tickMs } = useTracking()
-  const { data } = useData()
+  const { data, setViewingTruck } = useData()
   const { truck } = data
+  // Every truck with a route (simulated positions); the viewing truck is shown in detail.
+  const fleet = useFleetTracking(data)
+  const others = fleet
+    .filter((f) => f.truck.id !== truck.id)
+    .map((f) => ({ id: f.truck.id, routeName: f.route.name, path: f.route.stops.map((x) => x.coords), position: f.state.position, status: f.state.status }))
+  const noRoute = (data.trucks ?? []).filter((t) => !fleet.some((f) => f.truck.id === t.id))
   const driver = data.drivers.find((d) => d.id === truck.driverId)
   const [routeOpen, setRouteOpen] = useState(false)
   const [focusRequest, setFocusRequest] = useState(null)
@@ -86,12 +93,30 @@ export default function LiveTrackingPage() {
         </div>
       ) : (
         <div className="lt-body">
-          {/* Truck list (one truck for this barangay) */}
+          {/* Every truck; the selected one is shown in detail on the map. */}
           <aside className="ct-card lt-list" aria-label="Trucks">
             <div className="lt-list__head">
               <strong>Trucks</strong>
-              <span className="ct-tag">1 registered</span>
+              <span className="ct-tag">{(data.trucks ?? []).length} registered</span>
             </div>
+            {fleet
+              .filter((f) => f.truck.id !== truck.id)
+              .map((f) => (
+                <button key={f.truck.id} type="button" className="lt-truck lt-truck--other" onClick={() => setViewingTruck(f.truck.id)} aria-label={`Show ${f.truck.id} in detail`}>
+                  <div className="lt-truck__row">
+                    <strong>{f.truck.id}</strong>
+                    <StatusBadge tone={STATUS_TONES[f.state.status]}>{STATUS_LABELS[f.state.status]}</StatusBadge>
+                  </div>
+                  <div className="lt-truck__meta">
+                    <span>{f.driver?.name ?? 'Driver unassigned'}</span>
+                    <span>{f.route.shortName || f.route.name}</span>
+                  </div>
+                  <small>
+                    {f.progress.collected} of {f.progress.total} stops collected
+                  </small>
+                </button>
+              ))}
+            {noRoute.length > 0 && <p className="lt-list__foot">No route (not on the map): {noRoute.map((t) => t.id).join(', ')}</p>}
             <div className="lt-truck is-selected">
               <div className="lt-truck__row">
                 <strong>{truck.id}</strong>
@@ -129,6 +154,7 @@ export default function LiveTrackingPage() {
                 progress={progress}
                 focusRequest={focusRequest}
                 truckLabel={truck.id}
+                otherTrucks={others}
               />
             </ErrorBoundary>
 

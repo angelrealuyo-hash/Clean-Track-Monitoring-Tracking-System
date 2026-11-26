@@ -54,7 +54,9 @@ function MapFocus({ request, bounds, position }) {
   return null
 }
 
-export default function TrackingMap({ route, state, progress, focusRequest, truckLabel, className = '' }) {
+// otherTrucks (optional): [{ id, path, position, status }] drawn lighter, so
+// every truck is visible on one map while one truck is shown in detail.
+export default function TrackingMap({ route, state, progress, focusRequest, truckLabel, otherTrucks = [], className = '' }) {
   // 'loading' until the first map tile arrives; 'error' if no provider works.
   const [tiles, setTiles] = useState('loading')
   // Which entry of tileProviders is in use. Moves to the next one if the
@@ -128,6 +130,19 @@ export default function TrackingMap({ route, state, progress, focusRequest, truc
             </CircleMarker>
           )
         })}
+
+        {otherTrucks.map((t) => (
+          <Polyline key={`path-${t.id}`} positions={t.path} pathOptions={{ color: '#6b7f74', weight: 3, opacity: 0.35, dashArray: '4 8' }} />
+        ))}
+        {otherTrucks
+          .filter((t) => t.position)
+          .map((t) => (
+            <Marker key={t.id} position={[t.position.lat, t.position.lng]} icon={truckIcon(t.status)} opacity={0.75} zIndexOffset={900}>
+              <Tooltip direction="top" offset={[0, -18]}>
+                {t.id} · {t.routeName} · simulated position
+              </Tooltip>
+            </Marker>
+          ))}
 
         {truckPos && (
           <Marker position={truckPos} icon={truckIcon(state.status)} zIndexOffset={1000}>
