@@ -436,6 +436,8 @@ try {
     check('D2 Driver Home: own picture shown', await loaded(d.locator('.m-card').first().locator('img')))
     await d.goto(`${B}/driver/profile`)
     check('D3 Driver Profile: My Crew', await seen(d.locator('section', { hasText: 'My Crew' }).getByText('Lito Ramos')))
+    const trips = d.getByRole('region', { name: 'Recent trips' }).locator('li')
+    check("E1 Driver Profile: Recent Trips lists this truck's saved trips", (await seen(trips)) && (await trips.count()) >= 1 && /stops/.test(await trips.first().innerText()))
     let driverText = ''
     for (const p of ['/driver', '/driver/route', '/driver/profile']) {
       await d.goto(B + p)

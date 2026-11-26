@@ -7,7 +7,9 @@ import MyCrewCard from '../components/MyCrewCard.jsx'
 import SignOutButton from '../../components/SignOutButton.jsx'
 import ChangePasswordModal from '../../components/ChangePasswordModal.jsx'
 import { useDriverRoute } from '../components/useDriverRoute.js'
-import { driverStatusMeta, truckStatusMeta } from '../../store/selectors.js'
+import { driverStatusMeta, summarizeRun, truckStatusMeta } from '../../store/selectors.js'
+import { findSchedule } from '../../store/fleet.js'
+import { formatDate } from '../../utils/format.js'
 import { barangay } from '../../data/barangay.js'
 import './DriverPages.css'
 import { shiftWithHours } from '../../data/personnel.js'
@@ -21,6 +23,8 @@ export default function ProfilePage() {
   const { driver, truck, route, summary, assigned } = r
   const status = driverStatusMeta[driver.status]
   const officePhone = r.data.settings.officePhone ?? ''
+  // The server sends only this truck's runs (newest first).
+  const trips = (r.data.runs ?? []).filter((x) => x.truckId === truck.id).slice(0, 5).map((run) => ({ run, ...summarizeRun(run) }))
 
   return (
     <div className="m-page">
@@ -102,6 +106,31 @@ export default function ProfilePage() {
       </section>
 
       <MyCrewCard crew={r.crew} assigned={assigned} />
+
+      {/* Collection history: this truck's recent trips (own truck only). */}
+      <section className="m-card" aria-label="Recent trips">
+        <div className="m-row m-row--between">
+          <strong>Recent Trips</strong>
+          <span className="m-muted">{truck.id}</span>
+        </div>
+        {trips.length === 0 ? (
+          <p className="m-muted drv-gap">No trips saved yet.</p>
+        ) : (
+          <ul className="drv-slots drv-gap">
+            {trips.map(({ run, collected, total }) => (
+              <li key={run.id}>
+                <span>
+                  <strong>{formatDate(run.date)}</strong>
+                  {run.scheduleId && ` · ${findSchedule(r.data, run.scheduleId)?.schedule.label || 'Collection'}`} · {collected}/{total} stops
+                </span>
+                <StatusBadge tone={run.status === 'completed' ? 'green' : run.status === 'in-progress' ? 'amber' : 'gray'}>
+                  {run.status === 'completed' ? 'Completed' : run.status === 'in-progress' ? 'In progress' : 'Ended early'}
+                </StatusBadge>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="m-card">
         <strong>Need Help?</strong>

@@ -7,7 +7,6 @@ import StatusBadge from '../../components/StatusBadge.jsx'
 import Modal from '../../components/Modal.jsx'
 import Celebration from '../../components/Celebration.jsx'
 import { celebrateOnce } from '../../data/residentMessages.js'
-import { scheduleLabel } from '../../data/schedule.js'
 import NotAssignedCard from '../components/NotAssignedCard.jsx'
 import { useDriverRoute } from '../components/useDriverRoute.js'
 import { useRouteActions } from '../components/useRouteActions.js'
@@ -118,7 +117,7 @@ export default function MyRoutePage() {
       {!r.collectionToday && !runActive && (
         <div className="ct-alert" role="status">
           <Info size={16} />
-          <span>No collection today. Regular routes run on {scheduleLabel} only. Your stops are shown for reference.</span>
+          <span>No collection today. Your route collects on {r.daysLabel}. Your stops are shown for reference.</span>
         </div>
       )}
 

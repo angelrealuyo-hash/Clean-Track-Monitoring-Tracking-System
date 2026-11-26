@@ -1,5 +1,4 @@
 import { useToast } from '../../components/toast/toastContext.js'
-import { scheduleLabel } from '../../data/schedule.js'
 
 // Start Route / End My Shift for the driver. A route = one saved collection run
 // (store) + the demo truck moving on the map (simulation).
@@ -13,7 +12,8 @@ export function useRouteActions(r) {
   let blocked = null
   if (!assigned) blocked = `You are not driving ${truck.id} today.`
   else if (r.todayException) blocked = `No collection today: ${r.todayException.reason}.`
-  else if (!r.collectionToday) blocked = `No collection today. Routes run on ${scheduleLabel} only.`
+  else if (!r.collectionToday) blocked = `No collection today. ${r.route.name} collects on ${r.daysLabel}.`
+  else if (r.slots.length && !r.nextSlot && !runActive) blocked = "Every collection of your route today already has a trip."
   else if (truck.status === 'maintenance') blocked = `Truck ${truck.id} is being repaired. Please call the office.`
   else if (truck.status === 'inactive') blocked = `Truck ${truck.id} is not in service. Please call the office.`
 
