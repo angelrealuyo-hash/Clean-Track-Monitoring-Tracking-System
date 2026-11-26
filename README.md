@@ -28,7 +28,7 @@ Confirmed by the barangay:
 puroks each route covers; the collection days of every route; the exact start/end of the before-5:00 AM collection and
 whether 8:00 PM is a start time; truck plates and details, drivers and crews; stop order, coordinates and depots.
 
-How the system stores it (backend ready, screens to follow):
+How the system stores it:
 
 | Need | Data |
 |---|---|
@@ -39,8 +39,24 @@ How the system stores it (backend ready, screens to follow):
 | Route links | `notifications.route_id`, `reports.route_id/truck_id/run_id`, `collection_feedback.route_id` |
 
 All dates and times are Philippine time (Asia/Manila), so a collection before 5:00 AM and one at 8:00 PM fall on the
-right calendar day. Until the screens switch to route schedules, collection days still follow the barangay-wide weekly
-schedule below (Monday, Wednesday and Friday).
+right calendar day.
+
+**Setting it up (Admin):** in **Routes & Schedules** add each route (**Add Route**, named as the barangay names it),
+its pickup points and its collection schedules (days, start time, optional end time, label; activate/deactivate). In
+**Truck Management** give each route its dedicated truck (**Assign Route**) and each truck its driver on duty
+(**Assign Driver**, from that truck's roster in **Collector's Management**). **Residents** lists every resident and the
+route they chose; the office can assign or change it. The top bar's **Viewing** picker chooses which truck Live
+Tracking, Collection Monitoring, Routes & Schedules and Collector's Management show.
+
+**How it works:** each route's own schedules decide its collection days; a route with no schedules yet follows the
+barangay-wide default (Monday, Wednesday and Friday). Drivers start trips on their route's days (the next collection
+of the day is picked for them; several trips a day, one per schedule). Residents choose their route in Profile; their
+pickup days, calendar, truck tracking and route messages follow it (not chosen yet: the truck serving their purok).
+Pickup reminders go out from 12 hours before a route's first collection (a collection before 5:00 AM is announced the
+evening before) and the Pick Up Check an hour before, each only to that route's residents (in-app and email). Live
+Tracking shows every truck on one map; Reports & Analytics filter by route, truck, date and collection run.
+
+**Database:** SQLite today; a tested path to Supabase PostgreSQL is ready (see `docs/SUPABASE.md`).
 
 ## Run it
 
@@ -50,6 +66,10 @@ Requires **Node.js 22.5+** (tested with Node 24; uses the built-in `node:sqlite`
 npm install
 npm run dev          # app + API on http://localhost:5173 (database: server/data/cleantrack.db)
 ```
+
+The screens reload on their own while you edit, but the **API does not**: restart `npm run dev` after server
+changes. On start the server applies any new database migration (`server/migrations`), so back up
+`server/data/cleantrack.db*` first when a migration was added.
 
 Production:
 
@@ -125,13 +145,14 @@ Copy `.env.example` to `.env`. Nothing is required for the demo.
 
 ### Collection days
 
-The official collection days are **Monday, Wednesday and Friday only** (`src/data/schedule.js`, used by all three
-apps and the server). Admins can change the pickup time of those days, not the days. On other days the driver
+Each route's collection days come from its own schedules (see above). A route without schedules follows the
+barangay-wide default: **Monday, Wednesday and Friday** (`src/data/schedule.js`); admins can change the pickup time of
+those days in Routes & Schedules (Barangay Default Schedule). On days a route does not collect its driver
 cannot start a regular route and residents get no pickup reminder or Pick Up Check; a stop the office records on
 another day is saved as a **special** run. Residents are not asked to sort waste by type.
 
-**Suspended pickups** (Routes & Schedules): the admin can mark a future Monday/Wednesday/Friday as a
-suspension, with a reason (only Mon/Wed/Fri can be picked in the calendar). That date then has no regular pickup anywhere (no Start Route, reminder or
+**Suspended pickups** (Routes & Schedules): the admin can mark a future collection day as a suspension, with a
+reason (only dates on which some route collects can be picked). That date then has no regular pickup anywhere (no Start Route, reminder or
 Pick Up Check), residents get a message, and the Resident calendar shows it.
 
 **Official Philippine holidays (Resident app only)**: `src/resident/data/phHolidays.js` lists each year's nationwide
@@ -150,26 +171,24 @@ today"; X = they could not dispose, or a Pick Up Check was sent, the day passed 
 
 ### Admin: Truck Management
 
-**Truck Management** lists every registered truck. The **service truck** runs the collection route: it is the truck on
-Live Tracking, in the Driver app and on the Collector's Management roster. Other trucks are **reserve trucks**.
+**Truck Management** lists every registered truck with its route, driver and status. Each collection route has
+**one dedicated truck**.
 
 - **Add Truck**: Truck ID (fixed after adding), plate number, vehicle type, year, model, capacity, fuel type, odometer,
   next service and status. Truck IDs and plate numbers must be unique (`abc 1024` and `ABC-1024` count as the same
-  plate). A new truck starts as a reserve truck with no driver.
-- **Edit / status**: any truck can be edited. Reserve trucks are **Active**, **Inactive** or **Under maintenance**; the
-  service truck can also be Delayed or on Standby. While the service truck is Inactive or Under maintenance, the route
-  cannot start (Driver app and server).
-- **Make Service Truck** (reserve truck that is Active, no route in progress, simulated truck stopped): that truck
-  takes the route, and the driver on duty and the Morning/Afternoon roster move to it. The old service truck becomes a
-  reserve truck and keeps its records.
-- **Delete** asks for confirmation and is refused for the service truck, a truck that still has collectors, or a
-  truck with saved collection runs (set it to Inactive instead, so run history stays complete).
+  plate). A new truck has no route and no driver.
+- **Assign Route**: gives the truck its route; a route that already has another truck cannot be chosen. Refused
+  while the truck's route is in progress or its simulated truck is moving.
+- **Assign Driver**: the driver on duty, from that truck's shift roster (Collector's Management).
+- **Edit / status**: any truck can be edited: **Active**, **Inactive** or **Under maintenance** (a truck with a route
+  can also be Delayed or on Standby). While a truck is Inactive or Under maintenance its route cannot start.
+- **Delete** asks for confirmation and is refused for a truck that has a route, a route in progress, collectors, or
+  saved collection runs (set it to Inactive instead, so run history stays complete).
 - Clicking a row shows that truck's details and maintenance history; **Log Maintenance** works for any truck.
 
-Trucks are stored in the `trucks` and `maintenance_records` tables. Since migration 009 every truck can have its own
-route (`route_id`, one truck per route), driver on duty, roster and simulated GPS session (`truck_sessions`); the screen
-above still shows the first truck with a route as the "service truck" until the Admin screens are updated. Year and
-model are stored together in the `model` column (e.g. `2021 Hino 300`), as before.
+Trucks are stored in the `trucks` and `maintenance_records` tables; each truck's route (`route_id`, one truck per
+route), driver on duty and simulated GPS session (`truck_sessions`, migration 009). Year and model are stored together
+in the `model` column (e.g. `2021 Hino 300`).
 
 ### Admin: Collector's Management, profile, sign-in
 
