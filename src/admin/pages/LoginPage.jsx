@@ -1,27 +1,21 @@
 import { useState } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
-import {
-  CircleCheck,
-  KeyRound,
-  Lock,
-  LogIn,
-  RotateCcw,
-  Send,
-  User,
-} from 'lucide-react'
+import { Info, KeyRound, Lock, LogIn, User } from 'lucide-react'
 import PasswordToggle from '../../components/PasswordToggle.jsx'
 import logoUrl from '../../assets/cleantrack-logo.png'
 import Modal from '../../components/Modal.jsx'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import { useAuth } from '../../auth/authContext.js'
 import { useIsSignedIn } from '../../auth/useAccount.js'
-import { demoUsers } from '../../data/users.js'
+import { useDemoLogin } from '../../auth/useDemoLogin.js'
 import { barangay } from '../../data/barangay.js'
 import './LoginPage.css'
 
 // PDF pages 1-2
 export default function LoginPage() {
-  const { login } = useAuth()
+  const { login, loginDemo } = useAuth()
+  // Development only, when the server allows it (never in production builds).
+  const demoEnabled = useDemoLogin()
   const signedIn = useIsSignedIn('admin')
   const location = useLocation()
 
@@ -30,21 +24,22 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [remember, setRemember] = useState(true)
   const [error, setError] = useState('')
-  const [autoFilled, setAutoFilled] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const [forgotOpen, setForgotOpen] = useState(false)
-  const [resetEmail, setResetEmail] = useState('')
-  const [resetSent, setResetSent] = useState(false)
 
   // Once signed in, go to the page they originally asked for (or the app's home).
   if (signedIn) return <Navigate to={location.state?.from || '/admin'} replace />
 
-  function autoFill() {
-    setEmail(demoUsers.admin.email)
-    setPassword(demoUsers.admin.password)
+  // Demo sign-in (development only): the server signs in the demo office
+  // account; no password is stored in the website.
+  async function demoSignIn() {
+    if (busy) return
+    setBusy(true)
     setError('')
-    setAutoFilled(true)
+    const res = await loginDemo('admin', remember)
+    setBusy(false)
+    if (!res.ok) setError(res.error || 'Demo sign-in is not available.')
   }
 
   async function handleSubmit(e) {
@@ -54,16 +49,12 @@ export default function LoginPage() {
     const res = await login('admin', email, password, remember)
     setBusy(false)
     // On success, the redirect at the top of this component takes over.
-    if (!res.ok) {
-      setAutoFilled(false)
-      setError(res.error || 'Incorrect email or password.')
-    }
+    if (!res.ok) setError(res.error || 'Incorrect email or password.')
   }
 
 
   function closeForgot() {
     setForgotOpen(false)
-    setResetSent(false)
   }
 
   return (
@@ -88,12 +79,6 @@ export default function LoginPage() {
             <p>Barangay Waste Management Portal</p>
           </div>
 
-          {autoFilled && (
-            <div className="ct-alert">
-              <CircleCheck size={16} />
-              <span>Demo credentials loaded. Click &quot;Sign In&quot; to continue.</span>
-            </div>
-          )}
           {error && (
             <div className="ct-alert ct-alert--error" role="alert">
               <span>
@@ -102,15 +87,17 @@ export default function LoginPage() {
             </div>
           )}
 
-          <div className="ct-alert admin-login__demo">
-            <KeyRound size={16} />
-            <span>
-              <strong>Demo Mode:</strong> click to auto-fill credentials
-            </span>
-            <button type="button" className="ct-link-btn" onClick={autoFill}>
-              Auto Fill
-            </button>
-          </div>
+          {import.meta.env.DEV && demoEnabled && (
+            <div className="ct-alert admin-login__demo">
+              <KeyRound size={16} />
+              <span>
+                <strong>Demo Mode (development):</strong> sign in to the demo office account
+              </span>
+              <button type="button" className="ct-link-btn" onClick={demoSignIn} disabled={busy}>
+                Demo Sign-In
+              </button>
+            </div>
+          )}
 
           <div className="ct-field">
             <label className="ct-label" htmlFor="admin-email">
@@ -138,10 +125,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 className="ct-link-btn"
-                onClick={() => {
-                  setResetEmail(email)
-                  setForgotOpen(true)
-                }}
+                onClick={() => setForgotOpen(true)}
               >
                 Forgot Password?
               </button>
@@ -182,70 +166,25 @@ export default function LoginPage() {
 
       {forgotOpen && (
         <Modal
-          title="Password Recovery"
-          icon={RotateCcw}
+          title="Forgot Password?"
+          icon={KeyRound}
           onClose={closeForgot}
           footer={
-            resetSent ? (
-              <button type="button" className="ct-btn ct-btn--primary" onClick={closeForgot}>
-                Done
-              </button>
-            ) : (
-              <>
-                <button type="button" className="ct-btn ct-btn--secondary" onClick={closeForgot}>
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  form="forgot-form"
-                  className="ct-btn ct-btn--primary"
-                >
-                  <Send size={15} />
-                  Send Reset Link
-                </button>
-              </>
-            )
+            <button type="button" className="ct-btn ct-btn--primary" onClick={closeForgot}>
+              OK
+            </button>
           }
         >
-          {resetSent ? (
-            <div className="ct-alert">
-              <CircleCheck size={16} />
-              <span>
-                Demo only: no email was sent. In a real system a reset link would go to{' '}
-                <strong>{resetEmail}</strong>.
-              </span>
-            </div>
-          ) : (
-            <form
-              id="forgot-form"
-              onSubmit={(e) => {
-                e.preventDefault()
-                setResetSent(true)
-              }}
-            >
-              <p>Enter your registered barangay email to request a password reset.</p>
-              <div className="ct-field">
-                <label className="ct-label" htmlFor="reset-email">
-                  Official Email
-                </label>
-                <input
-                  id="reset-email"
-                  className="ct-input"
-                  type="email"
-                  value={resetEmail}
-                  onChange={(e) => setResetEmail(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="ct-alert">
-                <span>
-                  <strong>Barangay Office Support</strong>
-                  <br />
-                  Hotline: {barangay.hotline}
-                </span>
-              </div>
-            </form>
-          )}
+          <div className="ct-alert">
+            <Info size={16} />
+            <span>Password reset by email is not available yet, so no reset link can be sent.</span>
+          </div>
+          <ul className="admin-login__forgot">
+            <li>
+              Still signed in on another device? Open <strong>Settings → Change Password</strong> there.
+            </li>
+            <li>Otherwise, ask the person who manages the CleanTrack server to set a new office password.</li>
+          </ul>
         </Modal>
       )}
     </div>

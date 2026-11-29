@@ -15,9 +15,10 @@ import { phHolidayOn } from '../resident/data/phHolidays.js'
  * @param {object} ctx       { today, exceptions, feedback (this resident's), checkDates (Set of dates a
  *                             Pick Up Check was sent), since ('YYYY-MM-DD' the resident joined) }
  */
-export function dayStatus(iso, { today, exceptions = [], feedback = [], checkDates = new Set(), since = '' }) {
+// `collects(iso)` (optional): whether the resident's route collects on that date.
+export function dayStatus(iso, { today, exceptions = [], feedback = [], checkDates = new Set(), since = '', collects = isCollectionDate }) {
   const official = phHolidayOn(iso)
-  const collectionDay = isCollectionDate(iso)
+  const collectionDay = collects(iso)
   if (!collectionDay && !official) return null
   const answer = feedback.find((f) => f.date === iso) ?? null
   const ex = collectionDay ? exceptionOn(iso, exceptions) : null

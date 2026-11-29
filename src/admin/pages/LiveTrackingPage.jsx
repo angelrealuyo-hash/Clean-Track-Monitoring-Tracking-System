@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Crosshair, Gauge, Maximize2, Phone, Route as RouteIcon, Truck } from 'lucide-react'
 import TrackingMap from '../../components/map/TrackingMap.jsx'
 import MapLegend from '../../components/map/MapLegend.jsx'
@@ -8,23 +8,88 @@ import SimulationControls from '../components/SimulationControls.jsx'
 import RouteProgressModal from '../components/RouteProgressModal.jsx'
 import LocationLogCard from '../components/LocationLogCard.jsx'
 import { useTracking } from '../../tracking/trackingContext.js'
+import { useFleetTracking } from '../../tracking/useFleetTracking.js'
 import { STATUS_LABELS, STATUS_TONES } from '../../services/trackingSimulation.js'
 import { useData } from '../../store/dataContext.js'
 import { formatCoords, formatTime, todayISO } from '../../utils/format.js'
-import { exceptionOn, isPickupDate, scheduleLabel } from '../../data/schedule.js'
+import { exceptionOn } from '../../data/schedule.js'
+import { isRouteCollectionDate, routeDaysLabel, truckOfRoute } from '../../store/fleet.js'
 import '../components/AdminPage.css'
 import './LiveTrackingPage.css'
 
 // PDF pages 8-11 (Track, Live Tracking, View Route)
 export default function LiveTrackingPage() {
   const { route, state, progress, error, tickMs } = useTracking()
-  const { data } = useData()
+  const { data, setViewingTruck } = useData()
   const { truck } = data
+  // Every truck with a route (simulated positions); the viewing truck is shown in detail.
+  const fleet = useFleetTracking(data)
+  const others = fleet
+    .filter((f) => f.truck.id !== truck.id)
+    .map((f) => ({ id: f.truck.id, routeName: f.route.name, path: f.route.stops.map((x) => x.coords), position: f.state.position, status: f.state.status }))
+  const noRoute = (data.trucks ?? []).filter((t) => !fleet.some((f) => f.truck.id === t.id))
+  // Routes that no truck drives yet: their pins are shown lighter on the map.
+  const unassignedRoutes = (data.routes ?? []).filter((r) => !truckOfRoute(data, r.id) && r.stops?.length)
+  const mapCenter = data.settings?.mapCenter ?? null
   const driver = data.drivers.find((d) => d.id === truck.driverId)
   const [routeOpen, setRouteOpen] = useState(false)
   const [focusRequest, setFocusRequest] = useState(null)
 
   const focus = (type) => setFocusRequest({ type, id: Date.now() })
+  // The map area covered by this page's own panels (hint, map buttons, legend,
+  // truck card), so "Whole Route" fits the route in the part that stays visible.
+  // Panels below the map (narrow screens) cover nothing.
+  const mapAreaRef = useRef(null)
+  const fitPadding = useCallback(() => {
+    const area = mapAreaRef.current
+    if (!area) return null
+    const box = area.getBoundingClientRect()
+    const over = (selector) => {
+      const el = area.querySelector(selector)
+      return el && getComputedStyle(el).position === 'absolute' ? el.getBoundingClientRect() : null
+    }
+    const GAP = 16
+    let top = 0
+    let right = 0
+    let bottom = 0
+    const left = 56 // the + / - zoom buttons
+    const hint = over('.lt-map-hint')
+    if (hint) top = Math.max(top, hint.bottom - box.top + GAP)
+    const legend = over('.lt-legend')
+    if (legend) bottom = Math.max(bottom, box.bottom - legend.top + GAP)
+    const card = over('.lt-detail')
+    if (card) right = Math.max(right, box.right - card.left + GAP)
+    // The Whole Route button: in the truck card's column when the card is on
+    // the map, else in the top-right corner.
+    const tools = over('.lt-map-tools')
+    if (tools && card) right = Math.max(right, box.right - tools.left + GAP)
+    else if (tools) top = Math.max(top, tools.bottom - box.top + GAP)
+    return { topLeft: [left, top], bottomRight: [right, bottom] }
+  }, [])
+
+  // Whole Route sits just above the truck card (right edges aligned) while the
+  // card is on the map; it follows the card as its height changes. Without
+  // room above the card, it goes beside the card's top edge. When the card is
+  // below the map (narrow screens), the button keeps its top-right corner.
+  const [toolsPos, setToolsPos] = useState(null)
+  useLayoutEffect(() => {
+    const area = mapAreaRef.current
+    const card = area?.querySelector('.lt-detail')
+    const tools = area?.querySelector('.lt-map-tools')
+    if (!area || !card || !tools) return undefined
+    const place = () => {
+      if (getComputedStyle(card).position !== 'absolute') return setToolsPos(null)
+      const GAP = 10
+      const right = area.clientWidth - (card.offsetLeft + card.offsetWidth)
+      const top = card.offsetTop - tools.offsetHeight - GAP
+      setToolsPos(top >= 12 ? { top, right } : { top: card.offsetTop, right: right + card.offsetWidth + GAP })
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(area)
+    observer.observe(card)
+    return () => observer.disconnect()
+  }, [])
   const waitingStop = progress?.waitingAt ? route.stops.find((s) => s.id === progress.waitingAt) : null
   const statusBadge = waitingStop ? (
     <StatusBadge tone="amber">Waiting at stop</StatusBadge>
@@ -48,12 +113,12 @@ export default function LiveTrackingPage() {
           <h1>Live Tracking</h1>
         </div>
         <div className="admin-page__actions">
-          <StatusBadge tone={isPickupDate(todayISO(), data.scheduleExceptions) ? 'green' : 'gray'}>
-            {isPickupDate(todayISO(), data.scheduleExceptions)
+          <StatusBadge tone={(isRouteCollectionDate(data, data.route, todayISO()) && !exceptionOn(todayISO(), data.scheduleExceptions)) ? 'green' : 'gray'}>
+            {(isRouteCollectionDate(data, data.route, todayISO()) && !exceptionOn(todayISO(), data.scheduleExceptions))
               ? 'Collection day today'
               : exceptionOn(todayISO(), data.scheduleExceptions)
                 ? `No collection today · ${exceptionOn(todayISO(), data.scheduleExceptions).reason}`
-                : `No collection today · ${scheduleLabel}`}
+                : `No collection today · ${routeDaysLabel(data.route)}`}
           </StatusBadge>
           <StatusBadge tone="amber">SIMULATED GPS — DEMO MODE</StatusBadge>
           <SimulationControls />
@@ -79,19 +144,50 @@ export default function LiveTrackingPage() {
       )}
 
       {error ? (
-        <div className="ct-card ct-empty">
-          <strong>No route to show.</strong>
-          <br />
-          {error}
-        </div>
+        // No route for this truck: the map still shows the area (saved map
+        // centre), the other trucks and any routes without a truck yet.
+        <section className="ct-card lt-map-area">
+          <ErrorBoundary fallback={<div className="ct-empty lt-map">The map could not be displayed. Try refreshing the page.</div>}>
+            <TrackingMap
+              className="lt-map"
+              route={route}
+              state={state}
+              progress={progress}
+              truckLabel={truck.id}
+              otherTrucks={others}
+              extraRoutes={unassignedRoutes}
+              mapCenter={mapCenter}
+              notice={`${truck.id} has no collection route yet.${unassignedRoutes.length ? ' Routes without a truck are shown in grey; assign one in Truck Management.' : ''}`}
+            />
+          </ErrorBoundary>
+          <MapLegend className="lt-legend" />
+        </section>
       ) : (
         <div className="lt-body">
-          {/* Truck list (one truck for this barangay) */}
+          {/* Every truck; the selected one is shown in detail on the map. */}
           <aside className="ct-card lt-list" aria-label="Trucks">
             <div className="lt-list__head">
               <strong>Trucks</strong>
-              <span className="ct-tag">1 registered</span>
+              <span className="ct-tag">{(data.trucks ?? []).length} registered</span>
             </div>
+            {fleet
+              .filter((f) => f.truck.id !== truck.id)
+              .map((f) => (
+                <button key={f.truck.id} type="button" className="lt-truck lt-truck--other" onClick={() => setViewingTruck(f.truck.id)} aria-label={`Show ${f.truck.id} in detail`}>
+                  <div className="lt-truck__row">
+                    <strong>{f.truck.id}</strong>
+                    <StatusBadge tone={STATUS_TONES[f.state.status]}>{STATUS_LABELS[f.state.status]}</StatusBadge>
+                  </div>
+                  <div className="lt-truck__meta">
+                    <span>{f.driver?.name ?? 'Driver unassigned'}</span>
+                    <span>{f.route.shortName || f.route.name}</span>
+                  </div>
+                  <small>
+                    {f.progress.collected} of {f.progress.total} stops collected
+                  </small>
+                </button>
+              ))}
+            {noRoute.length > 0 && <p className="lt-list__foot">No route (not on the map): {noRoute.map((t) => t.id).join(', ')}</p>}
             <div className="lt-truck is-selected">
               <div className="lt-truck__row">
                 <strong>{truck.id}</strong>
@@ -103,7 +199,7 @@ export default function LiveTrackingPage() {
               </small>
               <div className="lt-truck__meta">
                 <span>{driver?.name ?? 'Driver unassigned'}</span>
-                <span>{route.shortName}</span>
+                <span>{route.shortName || route.name}</span>
               </div>
               <small className="lt-truck__updated">
                 {state.updatedAt ? `Updated ${formatTime(state.updatedAt)} (simulated)` : 'Waiting for simulation'}
@@ -114,7 +210,7 @@ export default function LiveTrackingPage() {
             </p>
           </aside>
 
-          <section className="ct-card lt-map-area">
+          <section className="ct-card lt-map-area" ref={mapAreaRef}>
             <ErrorBoundary
               fallback={
                 <div className="ct-empty lt-map">
@@ -129,6 +225,10 @@ export default function LiveTrackingPage() {
                 progress={progress}
                 focusRequest={focusRequest}
                 truckLabel={truck.id}
+                otherTrucks={others}
+                extraRoutes={unassignedRoutes}
+                mapCenter={mapCenter}
+                fitPadding={fitPadding}
               />
             </ErrorBoundary>
 
@@ -139,11 +239,8 @@ export default function LiveTrackingPage() {
               </div>
             )}
 
-            <div className="lt-map-tools">
-              <button type="button" className="ct-btn ct-btn--secondary" onClick={() => focus('truck')}>
-                <Crosshair size={15} /> Center on Truck
-              </button>
-              <button type="button" className="ct-btn ct-btn--secondary" onClick={() => focus('route')}>
+            <div className="lt-map-tools" style={toolsPos ?? undefined}>
+              <button type="button" className="ct-btn ct-btn--secondary" onClick={() => focus('route')} disabled={!route?.stops?.length}>
                 <Maximize2 size={15} /> Whole Route
               </button>
             </div>
@@ -186,7 +283,7 @@ export default function LiveTrackingPage() {
               <div className="lt-detail__grid">
                 <div>
                   <small>Assigned Route</small>
-                  <strong>{route.shortName}</strong>
+                  <strong>{route.shortName || route.name}</strong>
                 </div>
                 <div>
                   <small>Current Speed</small>

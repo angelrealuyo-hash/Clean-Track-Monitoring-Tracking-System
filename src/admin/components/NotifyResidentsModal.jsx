@@ -3,9 +3,11 @@ import { Bell, Mail, Megaphone, Send } from 'lucide-react'
 import Modal from '../../components/Modal.jsx'
 import Field from '../../components/Field.jsx'
 import { barangay } from '../../data/barangay.js'
+import { useData } from '../../store/dataContext.js'
 
 // PDF page 28 (Create Resident Broadcast)
 export default function NotifyResidentsModal({ onSend, onClose }) {
+  const { data } = useData()
   const [form, setForm] = useState({ zone: 'All Puroks', subject: '', message: '', app: true, email: false })
   const [errors, setErrors] = useState({})
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
@@ -51,6 +53,15 @@ export default function NotifyResidentsModal({ onSend, onClose }) {
             {barangay.puroks.map((p) => (
               <option key={p}>{p}</option>
             ))}
+            {(data?.routes ?? []).length > 0 && (
+              <optgroup label="Collection routes">
+                {data.routes.map((r) => (
+                  <option key={r.id} value={`route:${r.id}`}>
+                    Route: {r.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </Field>
         <Field label="Subject" htmlFor="b-subject" required error={errors.subject}>

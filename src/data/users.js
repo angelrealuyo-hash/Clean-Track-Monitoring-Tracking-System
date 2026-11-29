@@ -1,9 +1,11 @@
-// DEMO ACCOUNTS ONLY. This prototype has no real authentication or backend;
-// these let the login screens' "Demo / Auto Fill" buttons work.
+// Profiles of the demo accounts (names and sign-in identifiers only).
+// NO PASSWORDS here: this file is part of the website's code. Demo passwords
+// exist only on the server (server/demoAccounts.js) for new development
+// databases, and demo sign-in works only in development when the server
+// allows it (CLEANTRACK_DEMO_LOGIN=true; see server/security.js).
 export const demoUsers = {
   admin: {
     email: 'admin@cleantrack.gov',
-    password: 'SuperAdmin#2025',
     name: 'Officer Marcus Vance',
     title: 'Barangay Solid Waste Lead',
     initials: 'MV',
@@ -11,17 +13,15 @@ export const demoUsers = {
   resident: {
     id: 'RES-402',
     email: 'maria.santos@email.com',
-    password: 'resident123',
     name: 'Maria Clara Santos',
     initials: 'MS',
     phone: '+63 917 555 0192',
     address: 'Demo address, Purok 2',
     purok: 'Purok 2',
-    householdId: 'HH-RIZAL-402',
+    householdId: 'HH-HAGONOY-402',
   },
   driver: {
     id: 'DRV-01',
     email: 'driver.ortiz@cleantrack.ph',
-    password: 'driver123',
   },
 }

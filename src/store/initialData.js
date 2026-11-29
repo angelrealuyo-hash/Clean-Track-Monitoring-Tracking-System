@@ -8,6 +8,7 @@ import { reports } from '../data/reports.js'
 import { notifications, residentBroadcasts } from '../data/notifications.js'
 import { demoUsers } from '../data/users.js'
 import { IDLE_CONTROL } from '../services/trackingSimulation.js'
+import { withLegacy } from './fleet.js'
 
 // Bump when the saved shape changes; older saved data is replaced.
 export const DATA_VERSION = 3
@@ -23,6 +24,9 @@ export const defaultSettings = {
   // Office number for the Driver app's "Call the Office" button. Empty until
   // the admin enters the real number in Settings (no number is made up).
   officePhone: '',
+  // Where maps open when a route has no pins yet. Empty until the admin enters
+  // verified coordinates in Settings (no location is guessed).
+  mapCenter: null,
 }
 
 const clone = (v) => structuredClone(v)
@@ -30,14 +34,20 @@ const clone = (v) => structuredClone(v)
 export const defaultResidentPrefs = { email: true, push: true, scheduleReminders: true, truckNearby: true }
 
 export function createInitialData() {
-  return {
+  // The demo route's truck and driver come from the truck record, not the route.
+  const { truckId: _truck, driverId: _driver, ...demoRoute } = clone(route)
+  return withLegacy({
     version: DATA_VERSION,
-    truck: clone(truck),
-    // Other registered trucks (added in Truck Management). Only the service
-    // truck above runs the route; any of these can be made the service truck.
-    reserveTrucks: [],
+    // Every registered truck. Each can have its own route, driver on duty and
+    // crew (see src/store/fleet.js); trucks added later start with none.
+    trucks: [clone(truck)],
     drivers: clone(drivers),
-    route: clone(route),
+    // Every collection route. One purok's pickup points are on one route only.
+    // A NEW, EMPTY development/test database only: the demo route with its own
+    // schedule (Monday, Wednesday and Friday, 06:00-10:00 AM). There is no
+    // barangay-wide fallback: a route without an active schedule has no
+    // collection days. Existing databases are never seeded.
+    routes: [{ ...demoRoute, schedules: [{ id: 'SCH-DEMO', label: '', days: ['Monday', 'Wednesday', 'Friday'], startTime: '06:00 AM', endTime: '10:00 AM', active: true, createdAt: '2024-09-01T00:00:00.000Z' }] }],
     weeklySchedule: clone(weeklySchedule),
     // Holidays / suspended pickup dates (none until the admin adds them).
     scheduleExceptions: [],
@@ -45,7 +55,7 @@ export function createInitialData() {
     // Resident profiles. Passwords are NOT stored here: sign-in accounts live in
     // the server's accounts table with hashed passwords.
     residents: [
-      (({ password: _pw, ...profile }) => ({ ...profile, prefs: { ...defaultResidentPrefs }, createdAt: '2024-09-01T08:00:00' }))(
+      (({ password: _pw, ...profile }) => ({ ...profile, routeId: null, prefs: { ...defaultResidentPrefs }, createdAt: '2024-09-01T08:00:00' }))(
         clone(demoUsers.resident),
       ),
     ],
@@ -74,10 +84,10 @@ export function createInitialData() {
     driverIssues: [],
     // Truck crew members besides the driver (Admin → Crew Management).
     crew: [],
-    activeRunId: null,
-    // Demo truck controls (the position is calculated from these + the clock).
-    simulation: { ...IDLE_CONTROL },
+    // One entry per truck: its demo GPS controls (the position is calculated
+    // from these + the clock) and its route run in progress.
+    sessions: { [truck.id]: { simulation: { ...IDLE_CONTROL }, activeRunId: null } },
     settings: { ...defaultSettings },
     savedAt: null,
-  }
+  })
 }

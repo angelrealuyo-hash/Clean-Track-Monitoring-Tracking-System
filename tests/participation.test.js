@@ -127,15 +127,14 @@ test('API: resident feedback is validated, de-duplicated, private, and reaches t
   const drv = await login('driver', 'driver.ortiz@cleantrack.ph', 'driver123')
   const day = todayName()
 
-  // Not a collection day (Tuesday) -> the question is refused, and the admin
-  // cannot make Tuesday a regular collection day.
+  // Not one of the route's collection days (Tuesday) -> the question is refused.
+  // (The old barangay-wide weekly schedule cannot be edited: no fallback schedule.)
   mock.timers.setTime(TUESDAY.getTime())
   assert.equal((await send(res, 'feedback/submit', { willDispose: true })).status, 409)
-  assert.equal((await send(adm, 'schedule/update', { day: 'Tuesday', patch: { window: '06:00 AM - 10:00 AM' } })).status, 400)
+  assert.equal((await send(adm, 'schedule/update', { day: 'Tuesday', patch: { window: '06:00 AM - 10:00 AM' } })).status, 403)
   assert.equal((await send(drv, 'run/start', {})).status, 409, 'no regular route on Tuesday')
   mock.timers.setTime(WEDNESDAY.getTime())
   assert.equal(day, 'Wednesday')
-  assert.equal((await send(adm, 'schedule/update', { day, patch: { window: '06:00 AM - 10:00 AM' } })).status, 200)
 
   assert.equal((await send(drv, 'feedback/submit', { willDispose: true })).status, 403, 'drivers cannot answer')
   assert.equal((await send(res, 'feedback/submit', {})).status, 400)
@@ -252,10 +251,10 @@ test('Pick Up Check notification: once per pickup day; answering marks it read',
   const adm = await login('admin', 'admin@cleantrack.gov', 'SuperAdmin#2025')
   const res = await login('resident', 'maria.santos@email.com', 'resident123')
   // Window starting at 12:00 AM: the check is due all day (asked ~1 hour before start).
-  await send(adm, 'schedule/update', { day: todayName(), patch: { window: '12:00 AM - 11:00 PM' } })
+  await send(adm, 'route/updateSchedule', { id: 'SCH-DEMO', patch: { startTime: '12:00 AM', endTime: '11:00 PM' } })
   api.service.tick()
   api.service.tick()
-  const key = `pickup-check-${todayISO()}`
+  const key = `pickup-check-${todayISO()}-RT-01` // one check per route per day
   assert.equal(api.db.prepare('SELECT count(*) n FROM notifications WHERE key = ?').get(key).n, 1)
   // Maria already answered today (earlier test), so the server marks it read after her next answer.
   await send(res, 'feedback/submit', { willDispose: true })

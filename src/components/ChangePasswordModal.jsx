@@ -5,11 +5,13 @@ import Modal from './Modal.jsx'
 import Field from './Field.jsx'
 import { api } from '../api/client.js'
 import { useData } from '../store/dataContext.js'
+import { useAuth } from '../auth/authContext.js'
 import { useToast } from './toast/toastContext.js'
 
 // Change your own password. The server checks the current password.
 export default function ChangePasswordModal({ onClose }) {
-  const { token } = useData()
+  const { token, role } = useData()
+  const { replaceToken } = useAuth()
   const toast = useToast()
   const [form, setForm] = useState({ current: '', next: '' })
   const [error, setError] = useState('')
@@ -22,8 +24,10 @@ export default function ChangePasswordModal({ onClose }) {
     if (form.next.length < 6) return setError('Use at least 6 characters for the new password.')
     setBusy(true)
     try {
-      await api('/auth/password', { token, body: form })
-      toast('Password changed')
+      const res = await api('/auth/password', { token, body: form })
+      // Other sessions of this account were signed out; this one continues.
+      if (res?.token) replaceToken(role, res.token)
+      toast('Password changed. Other devices were signed out.')
       onClose()
     } catch (err) {
       setError(err.message)

@@ -4,20 +4,25 @@
 import { dataReducer, nextId, currentRun } from '../src/store/dataReducer.js'
 import { createInitialData } from '../src/store/initialData.js'
 import { viewFor } from '../src/store/view.js'
-import { computeSimulation, isCollectionStop } from '../src/services/trackingSimulation.js'
-import { isCollectionDay, scheduleLabel } from '../src/data/schedule.js'
-import { isResidentPickupDate } from '../src/resident/data/phHolidays.js'
+import { computeSimulation, isCollectionStop, validateRoute } from '../src/services/trackingSimulation.js'
+import { activeRunIdOf, collectionsOn, primaryTruckId, residentRouteId, routeOfTruck, routesOf, simulationOf, truckOfRoute, trucksOf } from '../src/store/fleet.js'
+import { pickupCancelledBy } from '../src/resident/data/phHolidays.js'
 import { storeActionImage, removeUnusedImages } from './uploads.js'
 import { demoUsers } from '../src/data/users.js'
-import { to24h, todayISO, todayName } from '../src/utils/format.js'
+import { demoPasswords } from './demoAccounts.js'
+import { isProduction, passwordProblem } from './security.js'
+import { daysAgoISO, manilaMoment, to24h, todayISO } from '../src/utils/format.js'
 import { normalizePhone } from '../src/utils/validate.js'
 import { transaction } from './db.js'
-import { hasData, loadState, saveState, findAccount, getAccountByRef, insertAccount, updateAccount, logLocation } from './repository.js'
+import { hasData, loadState, readSavedMarks, saveState, findAccount, getAccountByRef, insertAccount, updateAccount, logLocation } from './repository.js'
 import { hashPassword } from './auth.js'
 import { HttpError, prepareAction, SAFE_EMAIL } from './policy.js'
 import { queueEmail, processQueue, emailConfig } from './email.js'
 
 const LOGGED_ACTIONS = new Set(['sim/start', 'sim/pause', 'sim/resume', 'sim/stop', 'sim/reset', 'run/start', 'run/end', 'collection/mark'])
+
+const STALE_SERVER =
+  'The data was changed by another CleanTrack server using the same database, so nothing was saved. Make sure only one "npm run dev" is running, restart it, then try again.'
 
 export function createService(db) {
   const listeners = new Set()
@@ -35,17 +40,36 @@ export function createService(db) {
     saveState(db, createInitialData())
   }
 
+  // Accounts for a NEW, EMPTY database only (existing accounts are never touched).
+  // Production: one admin account from CLEANTRACK_ADMIN_PASSWORD (and optional
+  // CLEANTRACK_ADMIN_EMAIL); no demo accounts with publicly known passwords.
+  // Development and tests: the demo admin, driver and resident accounts.
   function seedAccounts() {
     const a = demoUsers
-    insertAccount(db, { id: 'ACC-ADMIN', role: 'admin', refId: 'ADMIN', email: a.admin.email, passwordHash: hashPassword(a.admin.password) })
-    insertAccount(db, { id: 'ACC-DRV-01', role: 'driver', refId: a.driver.id, email: a.driver.email, phone: '+63 917 555 0142', passwordHash: hashPassword(a.driver.password) })
-    insertAccount(db, { id: `ACC-${a.resident.id}`, role: 'resident', refId: a.resident.id, email: a.resident.email, phone: a.resident.phone, passwordHash: hashPassword(a.resident.password) })
+    if (isProduction()) {
+      const password = process.env.CLEANTRACK_ADMIN_PASSWORD
+      if (!password || password.length < 12 || passwordProblem(password))
+        throw new Error('New production database: set CLEANTRACK_ADMIN_PASSWORD (at least 12 characters) in the server environment for the first admin account.')
+      const email = (process.env.CLEANTRACK_ADMIN_EMAIL || a.admin.email).trim().toLowerCase()
+      insertAccount(db, { id: 'ACC-ADMIN', role: 'admin', refId: 'ADMIN', email, passwordHash: hashPassword(password) })
+      return
+    }
+    insertAccount(db, { id: 'ACC-ADMIN', role: 'admin', refId: 'ADMIN', email: a.admin.email, passwordHash: hashPassword(demoPasswords.admin) })
+    insertAccount(db, { id: 'ACC-DRV-01', role: 'driver', refId: a.driver.id, email: a.driver.email, phone: '+63 917 555 0142', passwordHash: hashPassword(demoPasswords.driver) })
+    insertAccount(db, { id: `ACC-${a.resident.id}`, role: 'resident', refId: a.resident.id, email: a.resident.email, phone: a.resident.phone, passwordHash: hashPassword(demoPasswords.resident) })
   }
 
   function commit(next, effects = () => {}) {
     try {
       // Side effects (accounts) and the data are saved together: all or nothing.
       transaction(db, () => {
+        // Under the write lock: refuse if another writer (e.g. a second server
+        // on the same database file) saved since this server last loaded or
+        // saved, and never lower an ID counter. Otherwise this save could
+        // overwrite their changes or issue an ID they already issued.
+        const saved = readSavedMarks(db)
+        const lowered = Object.entries(saved.idCounters).some(([prefix, n]) => (Number(next.idCounters?.[prefix]) || 0) < n)
+        if (saved.version !== (state.version ?? 0) || lowered) throw new HttpError(409, STALE_SERVER)
         effects()
         saveState(db, next)
       })
@@ -58,6 +82,21 @@ export function createService(db) {
     }
     state = { ...next, version: (next.version ?? 0) + 1 }
     for (const fn of listeners) fn(state.version)
+  }
+
+  // Demo Reset (server/demoReset.js): `restore(db)` changes tables directly
+  // inside the write transaction; the data is then loaded again and every
+  // open app is told to refresh. Refused if another writer saved meanwhile.
+  function replaceFromDatabase(restore) {
+    let result
+    transaction(db, () => {
+      if (readSavedMarks(db).version !== (state.version ?? 0)) throw new HttpError(409, STALE_SERVER)
+      result = restore(db)
+      db.prepare("INSERT INTO meta (key, value) VALUES ('data_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String((state.version ?? 0) + 1))
+    })
+    state = loadState(db)
+    for (const fn of listeners) fn(state.version)
+    return result
   }
 
   const residentById = (id) => state.residents.find((r) => r.id === id)
@@ -75,6 +114,8 @@ export function createService(db) {
           if (clash && clash.ref_id !== e.residentId) throw new HttpError(409, 'Another account already uses this phone number or email.')
         }
       }
+      if (e.type === 'setResidentPassword' && !getAccountByRef(db, 'resident', e.residentId))
+        throw new HttpError(404, 'This resident has no sign-in account.')
       if (e.type === 'updateDriverAccount' && e.fields.email) {
         const clash = findAccount(db, 'driver', e.fields.email)
         if (clash && clash.ref_id !== e.driverId) throw new HttpError(409, 'Another driver account already uses this email.')
@@ -104,6 +145,9 @@ export function createService(db) {
         case 'updateResidentAccount':
           updateAccount(db, 'resident', e.residentId, e.fields)
           break
+        case 'setResidentPassword':
+          updateAccount(db, 'resident', e.residentId, { password_hash: hashPassword(e.password) })
+          break
         case 'emailReportUpdate': {
           const report = after.reports.find((r) => r.id === e.reportId)
           const resident = report && residentById(report.residentId)
@@ -124,7 +168,8 @@ export function createService(db) {
           const b = after.broadcasts[0]
           for (const r of after.residents) {
             if (!r.email || !r.prefs?.email) continue
-            if (b.zone !== 'All Puroks' && r.purok !== b.zone) continue
+            // A route broadcast: only that route's residents; else by zone.
+            if (e.routeId ? residentRouteId(after, r) !== e.routeId : b.zone !== 'All Puroks' && r.purok !== b.zone) continue
             queueEmail(db, {
               eventKey: `broadcast:${b.id}:${r.id}`,
               to: r.email,
@@ -140,9 +185,17 @@ export function createService(db) {
     }
   }
 
-  function logTruck(next, event) {
-    const sim = computeSimulation({ route: next.route, control: next.simulation, results: currentRun(next)?.results ?? {}, tickMs: next.settings.simulationIntervalMs })
-    if (sim.position) logLocation(db, { lat: sim.position.lat, lng: sim.position.lng, status: sim.status, runId: next.activeRunId, event })
+  // Where one truck's SIMULATED GPS is now (null without a usable route).
+  function simulateTruck(data, truckId, nowMs = Date.now()) {
+    const route = routeOfTruck(data, truckId)
+    if (!route || validateRoute(route)) return null
+    const results = currentRun(data, truckId)?.results ?? {}
+    return { route, sim: computeSimulation({ route, control: simulationOf(data, truckId), results, nowMs, tickMs: data.settings.simulationIntervalMs }) }
+  }
+
+  function logTruck(next, truckId, event) {
+    const sim = simulateTruck(next, truckId)?.sim
+    if (sim?.position) logLocation(db, { lat: sim.position.lat, lng: sim.position.lng, status: sim.status, runId: activeRunIdOf(next, truckId), event, truckId })
   }
 
   /** Applies an action for a signed-in user. Returns the user's new data snapshot. */
@@ -157,7 +210,7 @@ export function createService(db) {
     const next = dataReducer(state, action)
     if (next !== state) {
       commit(next, () => runEffects(effects, before, next))
-      if (LOGGED_ACTIONS.has(action.type)) logTruck(state, action.type)
+      if (LOGGED_ACTIONS.has(action.type)) logTruck(state, action.payload?.truckId ?? primaryTruckId(state), action.type)
       if (hadImage || /photo/i.test(JSON.stringify(rawAction.payload ?? {}))) removeUnusedImages(db, state)
       kickEmail()
     }
@@ -176,6 +229,7 @@ export function createService(db) {
     if (s.length < 3 || s.length > 100) throw new HttpError(400, 'Enter your house number and street.')
     if (!state.route || !(purok && /^Purok \d+$/.test(purok))) throw new HttpError(400, 'Choose your purok.')
     if (String(password ?? '').length < 6) throw new HttpError(400, 'Use at least 6 characters for the password.')
+    if (passwordProblem(String(password))) throw new HttpError(400, passwordProblem(String(password)))
     if (findAccount(db, 'resident', p)) throw new HttpError(409, 'This number already has an account. Sign in instead.')
     if (e && findAccount(db, 'resident', e)) throw new HttpError(409, 'An account with this email already exists. Sign in instead.')
 
@@ -199,8 +253,9 @@ export function createService(db) {
   }
 
   // ---------- Automatic notifications (in-app + email) ----------
-  let lastNearKey = ''
-  let lastStopKey = ''
+  // Remembered per truck, so each truck's messages and GPS log are separate.
+  const lastNearKey = new Map()
+  const lastStopKey = new Map()
 
   function addAuto(payload) {
     const next = dataReducer(state, { type: 'notification/add', payload })
@@ -215,108 +270,128 @@ export function createService(db) {
     }
   }
 
-  // Rule for "truck approaching" (explicit and simulation-based): when the
-  // SIMULATED truck starts driving to the FIRST pickup point of a purok, that
-  // purok gets one message per route run. It is never claimed to be real GPS.
+  // Rule for "truck approaching" (explicit and simulation-based): when a
+  // truck's SIMULATED position starts driving to the FIRST pickup point of a
+  // purok, that purok gets one message per route run of that truck (one
+  // purok, one truck). It is never claimed to be real GPS.
   function tick(nowMs = Date.now()) {
-    if (!state?.route) return
+    if (!state) return
     const s = state.settings
 
-    // Pickup-day reminder, once per day.
-    const today = todayISO()
-    // Official collection days only (Mon/Wed/Fri), whatever the saved rows say.
-    // Official Philippine holidays and the admin's holidays / suspensions cancel
-    // the residents' pickup (no reminder, no Pick Up Check). Never moved.
-    const run = isCollectionDay(todayName()) && isResidentPickupDate(todayISO(), state.scheduleExceptions) ? state.weeklySchedule.find((d) => d.day === todayName()) : null
-    if (s.autoScheduleReminders && run) {
-      const start = run.window.split(' - ')[0]
-      const added = addAuto({
-        key: `schedule-${today}`,
-        audience: 'resident',
-        zone: 'All Puroks',
-        kind: 'schedule',
-        priority: 'medium',
-        title: `Garbage pickup today, ${run.window}`,
-        body: `Please put your tied garbage bags out before ${start}.`,
-        link: { label: 'See pickup days', to: '/resident/schedule' },
-      })
-      if (added)
-        emailResidents(
-          (r) => r.prefs?.scheduleReminders,
-          (r) => ({
-            eventKey: `schedule:${today}:${r.id}`,
-            to: r.email,
-            subject: 'CleanTrack: garbage pickup today',
-            body: `Hello ${r.name},\n\nThere is garbage pickup today, ${run.window} (pickup days: ${scheduleLabel}). Please put your tied garbage bags out before ${start}.\n\n— ${s.barangayName || 'CleanTrack'}`,
-            relatedType: 'schedule',
-            relatedId: today,
-          }),
-        )
-    }
+    // Per route (each route has its own truck and schedule): a pickup reminder
+    // and the Pick Up Check, only for that route's residents. "Today" is the
+    // Manila date of nowMs. Official Philippine holidays and the admin's
+    // suspensions cancel pickups (no reminder, no Pick Up Check).
+    const today = todayISO(nowMs)
+    const tomorrow = daysAgoISO(-1, nowMs)
+    const HOUR = 60 * 60 * 1000
+    for (const route of routesOf(state)) {
+      if (!truckOfRoute(state, route.id)) continue // no truck: no collection to announce
+      const routeResidents = (r) => residentRouteId(state, r) === route.id
 
-    // Today's Pick Up Check: one in-app question per pickup day, about an hour
-    // before the pickup window starts. Answers come back through feedback/submit
-    // (one record per resident per day), and answering marks it read.
-    if (s.autoPickupCheck !== false && run) {
-      const [h, m] = (to24h(run.window.split(' - ')[0]) || '00:00').split(':').map(Number)
-      const askAt = new Date(nowMs)
-      askAt.setHours(h - 1, m, 0, 0)
-      if (nowMs >= askAt.getTime())
-        addAuto({
-          key: `pickup-check-${today}`,
+      // Reminder: from 12 hours before the day's first collection, so a
+      // collection before 5:00 AM is announced the evening before.
+      for (const date of [today, tomorrow]) {
+        const list = collectionsOn(state, route, date)
+        if (!s.autoScheduleReminders || !list.length || pickupCancelledBy(date, state.scheduleExceptions)) continue
+        const first = list[0]
+        if (nowMs < manilaMoment(date, to24h(first.startTime) || '00:00') - 12 * HOUR) continue
+        const when = date === today ? 'today' : 'tomorrow'
+        const windows = list.map((c) => c.window).join(' and ')
+        const added = addAuto({
+          key: `schedule-${date}-${route.id}`,
           audience: 'resident',
           zone: 'All Puroks',
-          kind: 'pickup-check',
+          routeId: route.id,
+          kind: 'schedule',
           priority: 'medium',
-          title: 'Today’s Pick Up Check!',
-          body: `Are you planning to dispose of your garbage today? Pickup time: ${run.window}.`,
-          link: { label: 'Answer now', to: '/resident#pickup-check' },
-        })
-    }
-
-    // Truck approaching a purok (simulated).
-    const results = currentRun(state)?.results ?? {}
-    const sim = computeSimulation({ route: state.route, control: state.simulation, results, nowMs, tickMs: s.simulationIntervalMs })
-    const stops = state.route.stops
-    const targetIndex = sim.waitingAt ? stops.findIndex((x) => x.id === sim.waitingAt) : sim.status === 'running' || sim.status === 'paused' ? sim.legIndex + 1 : -1
-    const target = targetIndex > 0 ? stops[targetIndex] : null
-    const prev = target ? stops.slice(0, targetIndex).filter(isCollectionStop).at(-1) : null
-    const purok = target && isCollectionStop(target) && prev?.purok !== target.purok ? target.purok : null
-    if (s.autoProximityAlerts && purok && sim.startedAt) {
-      const key = `near-${sim.startedAt}-${purok}`
-      if (key !== lastNearKey) {
-        lastNearKey = key
-        const added = addAuto({
-          key,
-          audience: 'resident',
-          zone: purok,
-          kind: 'proximity',
-          priority: 'high',
-          title: 'The garbage truck is coming',
-          body: `The truck is on its way to ${purok}. Please put your garbage bags out now. (Demo: simulated truck location.)`,
-          link: { label: 'See the truck', to: '/resident/track' },
+          title: `Garbage pickup ${when}, ${windows}`,
+          body: `${route.name}: please put your tied garbage bags out before ${first.startTime}.`,
+          link: { label: 'See pickup days', to: '/resident/schedule' },
         })
         if (added)
           emailResidents(
-            (r) => r.purok === purok && r.prefs?.truckNearby,
+            (r) => routeResidents(r) && r.prefs?.scheduleReminders,
             (r) => ({
-              eventKey: `near:${sim.startedAt}:${purok}:${r.id}`,
+              eventKey: `schedule:${date}:${route.id}:${r.id}`,
               to: r.email,
-              subject: 'CleanTrack: the garbage truck is coming',
-              body: `Hello ${r.name},\n\nThe garbage truck is heading to ${purok}. Please put your garbage bags out now.\n\nNote: this demo uses a SIMULATED truck location, not real GPS.\n\n— ${s.barangayName || 'CleanTrack'}`,
-              relatedType: 'proximity',
-              relatedId: purok,
+              subject: `CleanTrack: garbage pickup ${when}`,
+              body: `Hello ${r.name},\n\nThere is garbage pickup ${when} on your route (${route.name}), ${windows} (Philippine time). Please put your tied garbage bags out before ${first.startTime}.\n\n— ${s.barangayName || 'CleanTrack'}`,
+              relatedType: 'schedule',
+              relatedId: `${date}:${route.id}`,
             }),
           )
       }
+
+      // Today's Pick Up Check: one question per route per pickup day, an hour
+      // before its first collection (Manila time). Answers are for today.
+      const todays = collectionsOn(state, route, today)
+      if (s.autoPickupCheck !== false && todays.length && !pickupCancelledBy(today, state.scheduleExceptions)) {
+        const askAt = manilaMoment(today, to24h(todays[0].startTime) || '00:00') - HOUR
+        if (nowMs >= askAt)
+          addAuto({
+            key: `pickup-check-${today}-${route.id}`,
+            audience: 'resident',
+            zone: 'All Puroks',
+            routeId: route.id,
+            kind: 'pickup-check',
+            priority: 'medium',
+            title: 'Today’s Pick Up Check!',
+            body: `Are you planning to dispose of your garbage today? Pickup time: ${todays.map((c) => c.window).join(' and ')}.`,
+            link: { label: 'Answer now', to: '/resident#pickup-check' },
+          })
+      }
     }
 
-    // Log the simulated position when the truck reaches a stop (low frequency).
-    if (sim.waitingAt) {
-      const key = `${sim.startedAt}-${sim.waitingAt}`
-      if (key !== lastStopKey) {
-        lastStopKey = key
-        logLocation(db, { lat: sim.position.lat, lng: sim.position.lng, status: 'waiting', runId: state.activeRunId, event: `arrived:${sim.waitingAt}` })
+    // Each truck approaching a purok (simulated), and its arrivals logged.
+    for (const { id: truckId } of trucksOf(state)) {
+      const found = simulateTruck(state, truckId, nowMs)
+      if (!found) continue
+      const { route, sim } = found
+      const stops = route.stops
+      const targetIndex = sim.waitingAt ? stops.findIndex((x) => x.id === sim.waitingAt) : sim.status === 'running' || sim.status === 'paused' ? sim.legIndex + 1 : -1
+      const target = targetIndex > 0 ? stops[targetIndex] : null
+      const prev = target ? stops.slice(0, targetIndex).filter(isCollectionStop).at(-1) : null
+      const purok = target && isCollectionStop(target) && prev?.purok !== target.purok ? target.purok : null
+      if (s.autoProximityAlerts && purok && sim.startedAt) {
+        const key = `near-${truckId}-${sim.startedAt}-${purok}`
+        if (key !== lastNearKey.get(truckId)) {
+          lastNearKey.set(truckId, key)
+          const added = addAuto({
+            key,
+            audience: 'resident',
+            zone: purok,
+            truckId,
+            routeId: route.id,
+            kind: 'proximity',
+            priority: 'high',
+            title: 'The garbage truck is coming',
+            body: `Truck ${truckId} is on its way to ${purok}. Please put your garbage bags out now. (Demo: simulated truck location.)`,
+            link: { label: 'See the truck', to: '/resident/track' },
+          })
+          if (added)
+            emailResidents(
+              // Residents of this truck's route (one purok, one truck).
+              (r) => residentRouteId(state, r) === route.id && r.prefs?.truckNearby,
+              (r) => ({
+                eventKey: `near:${truckId}:${sim.startedAt}:${purok}:${r.id}`,
+                to: r.email,
+                subject: 'CleanTrack: the garbage truck is coming',
+                body: `Hello ${r.name},\n\nGarbage truck ${truckId} is heading to ${purok}. Please put your garbage bags out now.\n\nNote: this demo uses a SIMULATED truck location, not real GPS.\n\n— ${s.barangayName || 'CleanTrack'}`,
+                relatedType: 'proximity',
+                relatedId: purok,
+              }),
+            )
+        }
+      }
+
+      // Log the simulated position when the truck reaches a stop (low frequency).
+      if (sim.waitingAt) {
+        const key = `${sim.startedAt}-${sim.waitingAt}`
+        if (key !== lastStopKey.get(truckId)) {
+          lastStopKey.set(truckId, key)
+          logLocation(db, { lat: sim.position.lat, lng: sim.position.lng, status: 'waiting', runId: activeRunIdOf(state, truckId), event: `arrived:${sim.waitingAt}`, truckId })
+        }
       }
     }
     kickEmail()
@@ -333,25 +408,15 @@ export function createService(db) {
       })
   }
 
-  // ---------- Demo reset (admin, explicit confirmation in the UI) ----------
-  function resetDemo() {
-    transaction(db, () => {
-      db.exec('DELETE FROM accounts')
-      seedAccounts()
-    })
-    const fresh = createInitialData()
-    commit({ ...fresh, version: state.version })
-  }
-
   return {
     get state() {
       return state
     },
     perform,
+    replaceFromDatabase,
     register,
     snapshotFor,
     tick,
-    resetDemo,
     subscribe(fn) {
       listeners.add(fn)
       return () => listeners.delete(fn)

@@ -321,3 +321,21 @@
 .lt-log {
   margin-top: 16px;
 }
+
+/* Other trucks in the list: click to show one in detail. */
+.lt-truck--other {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.lt-truck--other:hover {
+  background: var(--ct-surface);
+  border-left-color: var(--ct-green-700);
+}

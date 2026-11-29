@@ -6,13 +6,13 @@ import ConfirmModal from '../../../components/ConfirmModal.jsx'
 import StatusBadge from '../../../components/StatusBadge.jsx'
 import { useData } from '../../../store/dataContext.js'
 import { useToast } from '../../../components/toast/toastContext.js'
-import { exceptionKinds, exceptionLabel, isCollectionDate, scheduleLabel } from '../../../data/schedule.js'
+import { exceptionKinds, exceptionLabel } from '../../../data/schedule.js'
+import { anyRouteCollects } from '../../../store/fleet.js'
 import { formatDate, todayISO } from '../../../utils/format.js'
 
-// Suspended pickup dates. A listed Mon/Wed/Fri has no regular pickup:
+// Suspended pickup dates. A listed date (a day some route collects) has no regular pickup:
 // residents see it on their calendar, and the driver cannot start a route.
 const EMPTY = { date: '', kind: 'suspended', reason: '' }
-const notPickupDay = (iso) => !isCollectionDate(iso)
 export default function ScheduleExceptionsCard() {
   const { data, dispatch } = useData()
   const toast = useToast()
@@ -34,7 +34,7 @@ export default function ScheduleExceptionsCard() {
     const e = {}
     if (!form.date) e.date = 'Choose a date.'
     else if (form.date < today) e.date = 'Choose today or a future date.'
-    else if (!isCollectionDate(form.date)) e.date = `Pick a ${scheduleLabel} date.`
+    else if (!anyRouteCollects(data, form.date)) e.date = 'No route collects on that date. Pick a day one of the routes collects.'
     if (form.reason.trim().length < 3) e.reason = 'Write a short reason, e.g. “Truck under repair”.'
     return e
   }
@@ -67,7 +67,7 @@ export default function ScheduleExceptionsCard() {
       <div className="ct-card__body">
         <form className="exceptions-form" onSubmit={add} noValidate>
           <Field label="Date" htmlFor="ex-date" error={errors.date}>
-            <DatePicker id="ex-date" value={form.date} min={today} isDisabled={notPickupDay} invalid={!!errors.date} onChange={(v) => setValue('date', v)} />
+            <DatePicker id="ex-date" value={form.date} min={today} isDisabled={(iso) => !anyRouteCollects(data, iso)} invalid={!!errors.date} onChange={(v) => setValue('date', v)} />
           </Field>
           <Field label="Type" htmlFor="ex-kind">
             <select id="ex-kind" className="ct-input" value={form.kind} onChange={(e) => setValue('kind', e.target.value)}>

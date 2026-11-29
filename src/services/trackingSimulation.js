@@ -45,7 +45,9 @@ function lerp(a, b, t) {
 }
 
 export function validateRoute(route) {
-  if (!route || !Array.isArray(route.stops) || route.stops.length < 2) {
+  // No route at all (e.g. the truck has none yet): say so plainly.
+  if (!route || (!route.id && !route.stops?.length)) return 'No collection route is set up for this truck yet.'
+  if (!Array.isArray(route.stops) || route.stops.length < 2) {
     return 'This route needs at least two stops before it can be simulated.'
   }
   const bad = route.stops.find(

@@ -20,7 +20,8 @@ import './CollectorsPage.css'
 const accountLabel = { active: 'Active', disabled: 'Disabled', none: 'No account' }
 const byName = (a, b) => a.name.localeCompare(b.name)
 
-// Collector's Management for the barangay's one truck: capacity summary, then
+// Collector's Management for one truck (the truck chosen in the top bar; each
+// truck has its own roster): capacity summary, then
 // the Morning and Afternoon shift rosters (1 Driver + 3 Crew Members each).
 // All counts come from the saved records (src/data/personnel.js).
 export default function CollectorsPage() {
@@ -61,7 +62,11 @@ export default function CollectorsPage() {
   }
 
   const inShift = (s) => collectors.filter((c) => c.truckId === truck.id && c.shift === s)
-  const offRoster = collectors.filter((c) => !(c.truckId === truck.id && SHIFTS[c.shift])).sort(byName)
+  // Each truck has its own roster (choose the truck in the top bar). People on
+  // another truck's shifts are listed on that truck, not here.
+  const onOtherTruck = (c) => c.truckId && c.truckId !== truck.id && SHIFTS[c.shift]
+  const offRoster = collectors.filter((c) => !(c.truckId === truck.id && SHIFTS[c.shift]) && !onOtherTruck(c)).sort(byName)
+  const elsewhere = collectors.filter(onOtherTruck).length
 
   const openAdd = (p = null) => {
     setPreset(p)
@@ -121,7 +126,10 @@ export default function CollectorsPage() {
           <header className="col-shift__head">
             <div>
               <h2 id="col-off-title">Not on a shift</h2>
-              <p>Saved collectors who are not on the {truck.id} roster. Edit a person to give them a shift.</p>
+              <p>
+                Saved collectors who are not on any truck's roster. Edit a person to give them a {truck.id} shift.
+                {elsewhere > 0 && ` ${elsewhere} more work on other trucks (choose the truck in the top bar).`}
+              </p>
             </div>
           </header>
           <ul className="col-grid">{offRoster.map(personCard)}</ul>

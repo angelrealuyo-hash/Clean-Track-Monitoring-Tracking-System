@@ -51,6 +51,32 @@ export default function AuthProvider({ children }) {
     [start],
   )
 
+  // Development only: demo sign-in without a password, allowed by the server
+  // only when CLEANTRACK_DEMO_LOGIN=true (never in production).
+  const loginDemo = useCallback(
+    async (role, remember = false) => {
+      // Development builds only (left out of production builds).
+      if (!import.meta.env.DEV) return { ok: false, error: 'Demo sign-in is not available.' }
+      try {
+        start(role, await api('/auth/demo', { body: { role } }), remember)
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err.message }
+      }
+    },
+    [start],
+  )
+
+  // After a password change the server ends other sessions and returns a new
+  // token for this one; keep it wherever this session is stored.
+  const replaceToken = useCallback((role, token) => {
+    setSessions((s) => (s[role] ? { ...s, [role]: { ...s[role], token } } : s))
+    for (const store of [sessionStorage, localStorage]) {
+      const saved = read(store)
+      if (saved[role]) write(store, { ...saved, [role]: { ...saved[role], token } })
+    }
+  }, [])
+
   const register = useCallback(
     async (form) => {
       try {
@@ -78,6 +104,9 @@ export default function AuthProvider({ children }) {
     }
   }, [])
 
-  const value = useMemo(() => ({ sessions, signedOut, login, register, logout }), [sessions, signedOut, login, register, logout])
+  const value = useMemo(
+    () => ({ sessions, signedOut, login, loginDemo, register, logout, replaceToken }),
+    [sessions, signedOut, login, loginDemo, register, logout, replaceToken],
+  )
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

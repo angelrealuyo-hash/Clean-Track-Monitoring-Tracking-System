@@ -20,6 +20,7 @@ const Admin = {
   RoutesSchedulesPage: lazy(() => import('./admin/pages/RoutesSchedulesPage.jsx')),
   CollectionMonitoringPage: lazy(() => import('./admin/pages/CollectionMonitoringPage.jsx')),
   ResidentReportsPage: lazy(() => import('./admin/pages/ResidentReportsPage.jsx')),
+  ResidentsPage: lazy(() => import('./admin/pages/ResidentsPage.jsx')),
   NotificationsPage: lazy(() => import('./admin/pages/NotificationsPage.jsx')),
   ReportsAnalyticsPage: lazy(() => import('./admin/pages/ReportsAnalyticsPage.jsx')),
   SettingsPage: lazy(() => import('./admin/pages/SettingsPage.jsx')),
@@ -78,6 +79,7 @@ export default function App() {
           <Route path="routes" element={<Admin.RoutesSchedulesPage />} />
           <Route path="collection" element={<Admin.CollectionMonitoringPage />} />
           <Route path="resident-reports" element={<Admin.ResidentReportsPage />} />
+          <Route path="residents" element={<Admin.ResidentsPage />} />
           <Route path="notifications" element={<Admin.NotificationsPage />} />
           <Route path="analytics" element={<Admin.ReportsAnalyticsPage />} />
           <Route path="settings" element={<Admin.SettingsPage />} />

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { CircleCheck, ClipboardList, Download, History, Info, MapPin, Target, TriangleAlert } from 'lucide-react'
 import PageHeader from '../components/PageHeader.jsx'
 import StatCard from '../components/StatCard.jsx'
@@ -11,7 +12,8 @@ import { useToast } from '../../components/toast/toastContext.js'
 import { getCollectionSummary, summarizeRun } from '../../store/selectors.js'
 import { reportCategories } from '../../data/reports.js'
 import { downloadCsv } from '../../utils/csv.js'
-import { formatDate, formatTime, todayISO } from '../../utils/format.js'
+import { formatDate, formatStamp, formatTime, manilaDateISO, todayISO } from '../../utils/format.js'
+import { findSchedule } from '../../store/fleet.js'
 import '../components/AdminPage.css'
 import './ReportsAnalyticsPage.css'
 
@@ -27,7 +29,27 @@ export default function ReportsAnalyticsPage() {
   const { data } = useData()
   const { route, progress } = useTracking()
   const toast = useToast()
-  const { runs, reports, settings } = data
+  const { settings } = data
+  // Filters: route, truck, date range and one collection run (trip). Every
+  // figure below uses only the matching runs, reports and answers.
+  const [filter, setFilter] = useState({ routeId: '', truckId: '', from: '', to: '', runId: '' })
+  const setF = (key) => (e) => setFilter((f) => ({ ...f, [key]: e.target.value, ...(key !== 'runId' ? { runId: '' } : {}) }))
+  const inRange = (date) => (!filter.from || date >= filter.from) && (!filter.to || date <= filter.to)
+  const runs = data.runs.filter(
+    (r) => (!filter.routeId || r.routeId === filter.routeId) && (!filter.truckId || r.truckId === filter.truckId) && inRange(r.date) && (!filter.runId || r.id === filter.runId),
+  )
+  const runOptions = data.runs.filter((r) => (!filter.routeId || r.routeId === filter.routeId) && (!filter.truckId || r.truckId === filter.truckId) && inRange(r.date))
+  const reports = data.reports.filter(
+    (r) =>
+      (!filter.routeId || r.routeId === filter.routeId) &&
+      (!filter.truckId || r.truckId === filter.truckId) &&
+      inRange(manilaDateISO(r.submittedAt)) &&
+      (!filter.runId || r.runId === filter.runId),
+  )
+  const feedback = (data.collectionFeedback ?? []).filter(
+    (f) => (!filter.routeId || f.routeId === filter.routeId) && inRange(f.date) && (!filter.runId || f.runId === filter.runId) && (!filter.truckId || runs.some((r) => r.id === f.runId)),
+  )
+  const filtered = Object.values(filter).some(Boolean)
 
   const history = runs.map((run) => ({ run, ...summarizeRun(run) })) // newest first
   const recorded = history.filter((h) => h.collected + h.missed > 0)
@@ -67,13 +89,16 @@ export default function ReportsAnalyticsPage() {
   function exportCsv() {
     downloadCsv(
       `cleantrack-collection-runs-${todayISO()}.csv`,
-      ['Run', 'Date', 'Driver', 'Started', 'Ended', 'Pickup points', 'Collected', 'Missed', 'Not done', 'Completion %', 'Status'],
+      ['Run', 'Date', 'Route', 'Truck', 'Schedule', 'Driver', 'Started', 'Ended', 'Pickup points', 'Collected', 'Missed', 'Not done', 'Completion %', 'Status'],
       history.map((h) => [
         h.run.id,
         h.run.date,
+        h.run.routeName ?? '',
+        h.run.truckId ?? '',
+        h.run.scheduleId ? (findSchedule(data, h.run.scheduleId)?.schedule.label || h.run.scheduleId) : '',
         h.run.driverName,
-        new Date(h.run.startedAt).toLocaleString('en-PH'),
-        h.run.endedAt ? new Date(h.run.endedAt).toLocaleString('en-PH') : '',
+        formatStamp(h.run.startedAt),
+        formatStamp(h.run.endedAt),
         h.total,
         h.collected,
         h.missed,
@@ -93,16 +118,50 @@ export default function ReportsAnalyticsPage() {
         subtitle="Collection results and resident feedback"
         actions={
           <button type="button" className="ct-btn ct-btn--primary" onClick={exportCsv} disabled={history.length === 0}>
-            <Download size={16} /> Export CSV Report
+            <Download size={16} /> Export Collection Runs (CSV)
           </button>
         }
       />
+
+      <div className="ct-toolbar analytics-filters" role="group" aria-label="Report filters">
+        <select className="ct-input" aria-label="Filter by route" value={filter.routeId} onChange={setF('routeId')}>
+          <option value="">All routes</option>
+          {(data.routes ?? []).map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        <select className="ct-input" aria-label="Filter by truck" value={filter.truckId} onChange={setF('truckId')}>
+          <option value="">All trucks</option>
+          {(data.trucks ?? []).map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.id}
+            </option>
+          ))}
+        </select>
+        <input className="ct-input" type="date" aria-label="From date" value={filter.from} onChange={setF('from')} />
+        <input className="ct-input" type="date" aria-label="To date" value={filter.to} onChange={setF('to')} />
+        <select className="ct-input" aria-label="Filter by collection run" value={filter.runId} onChange={setF('runId')}>
+          <option value="">All collection runs</option>
+          {runOptions.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.id} · {r.truckId ?? '—'}
+            </option>
+          ))}
+        </select>
+        {filtered && (
+          <button type="button" className="ct-btn ct-btn--secondary" onClick={() => setFilter({ routeId: '', truckId: '', from: '', to: '', runId: '' })}>
+            Clear filters
+          </button>
+        )}
+      </div>
 
       <div className="ct-alert analytics-source">
         <Info size={16} />
         <span>
           Source: <strong>{runs.length}</strong> run{runs.length === 1 ? '' : 's'} · <strong>{reports.length}</strong> report{reports.length === 1 ? '' : 's'} ·{' '}
-          <strong>{(data.collectionFeedback ?? []).length}</strong> resident answers · truck GPS simulated
+          <strong>{feedback.length}</strong> resident answers{filtered ? ' (filtered)' : ''} · truck GPS simulated
         </span>
       </div>
 
@@ -277,7 +336,7 @@ export default function ReportsAnalyticsPage() {
         </div>
       </article>
 
-      <FeedbackAnalytics feedback={data.collectionFeedback ?? []} runs={runs} residentCount={data.residents.length} />
+      <FeedbackAnalytics feedback={feedback} runs={runs} residentCount={data.residents.length} />
     </div>
   )
 }

@@ -12,7 +12,8 @@ export const DEFAULT_DB_PATH = join(here, 'data', 'cleantrack.db')
 export function openDatabase(path = process.env.DB_PATH || DEFAULT_DB_PATH) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
   const db = new DatabaseSync(path)
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+  // busy_timeout: a second writer (e.g. another server on the same file) waits up to 5 s for the lock.
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
   migrate(db)
   return db
 }
@@ -39,6 +40,23 @@ function migrate(db) {
 // call is undone together with the outer one).
 let depth = 0
 export function transaction(db, fn) {
+  // The outermost level is BEGIN IMMEDIATE: it takes the write lock before
+  // anything is read, so a check made inside (e.g. "no other writer saved in
+  // the meantime", ID counters) cannot be overtaken by another connection.
+  if (!db.isTransaction) {
+    db.exec('BEGIN IMMEDIATE')
+    depth++
+    try {
+      const result = fn()
+      db.exec('COMMIT')
+      return result
+    } catch (err) {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      throw err
+    } finally {
+      depth--
+    }
+  }
   const name = `sp${depth++}`
   db.exec(`SAVEPOINT ${name}`)
   try {

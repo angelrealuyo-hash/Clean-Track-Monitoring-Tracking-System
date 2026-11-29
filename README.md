@@ -1,7 +1,7 @@
 # CleanTrack — Garbage Truck Monitoring System
 
-Capstone project for **Barangay Rizal, Taguig City**: one barangay and one collection route, run by one service
-truck (to be confirmed with barangay personnel); more trucks can be registered as reserve trucks. Three apps share one server and database:
+Capstone project for **Barangay Hagonoy, Taguig City, Philippines**: garbage collection on six routes, each with its own
+truck, driver and collection schedule (see "Barangay Hagonoy collection model" below). Three apps share one server and database:
 
 | App | For | Open |
 |---|---|---|
@@ -11,8 +11,52 @@ truck (to be confirmed with barangay personnel); more trucks can be registered a
 
 Residents put **tied garbage bags** out at pickup points; no bins or scanning are required.
 
-> **Demo data.** Stop names ("Demo Stop 1"…), puroks, the weekly schedule, hotline numbers, people and map
-> coordinates are placeholders until verified with Barangay Rizal. See `src/data/`.
+> **Demo data.** Stop names ("Demo Stop 1"…), puroks, the sample route schedule, hotline numbers, people and map
+> coordinates are placeholders until verified with Barangay Hagonoy. See `src/data/`.
+
+## Barangay Hagonoy collection model
+
+Confirmed by the barangay:
+
+- **Six garbage collection routes.** Each route has its **own dedicated truck** and an assigned driver.
+- **Each route has its own schedule**, and collection days **vary by route**. A route can collect more than once a day:
+  **M.L.Q.** and **Capistrano** both collect **before 5:00 AM** and at **8:00 PM**.
+- Residents **choose their route** from the routes the barangay office sets up.
+- Truck locations are **simulated** (demo GPS), not real GPS.
+
+**Not confirmed yet (left unconfigured; nothing is invented):** the names of the other four routes; which streets or
+puroks each route covers; the collection days of every route; the exact start/end of the before-5:00 AM collection and
+whether 8:00 PM is a start time; truck plates and details, drivers and crews; stop order, coordinates and depots.
+
+How the system stores it:
+
+| Need | Data |
+|---|---|
+| One truck per route, a driver per truck | `trucks.route_id` (one truck per route), `trucks.driver_id` (migration 009) |
+| Several schedules per route, days vary | `route_schedules`: days, start time, optional end time, label (e.g. Early Morning / Evening), Active/Inactive (migration 010) |
+| Resident's route | `residents.route_id`: chosen by the resident from the office's routes; empty until chosen, never guessed |
+| Trips | each run keeps truck, route, driver, date and stop records, plus the `schedule_id` it was for; several trips a day, one per schedule per day |
+| Route links | `notifications.route_id`, `reports.route_id/truck_id/run_id`, `collection_feedback.route_id` |
+
+All dates and times are Philippine time (Asia/Manila), so a collection before 5:00 AM and one at 8:00 PM fall on the
+right calendar day.
+
+**Setting it up (Admin):** in **Routes & Schedules** add each route (**Add Route**, named as the barangay names it),
+its pickup points and its collection schedules (days, start time, optional end time, label; activate/deactivate). In
+**Truck Management** give each route its dedicated truck (**Assign Route**) and each truck its driver on duty
+(**Assign Driver**, from that truck's roster in **Collector's Management**). **Residents** lists every resident and the
+route they chose; the office can assign or change it. The top bar's **Viewing** picker chooses which truck Live
+Tracking, Collection Monitoring, Routes & Schedules and Collector's Management show.
+
+**How it works:** each route's own active schedules decide its collection days and times; a route without an active
+schedule has **no collection days** (there is no barangay-wide fallback schedule). Drivers start trips on their route's days (the next collection
+of the day is picked for them; several trips a day, one per schedule). Residents choose their route in Profile; their
+pickup days, calendar, truck tracking and route messages follow it (not chosen yet: the truck serving their purok).
+Pickup reminders go out from 12 hours before a route's first collection (a collection before 5:00 AM is announced the
+evening before) and the Pick Up Check an hour before, each only to that route's residents (in-app and email). Live
+Tracking shows every truck on one map; Reports & Analytics filter by route, truck, date and collection run.
+
+**Database:** SQLite today; a tested path to Supabase PostgreSQL is ready (see `docs/SUPABASE.md`).
 
 ## Run it
 
@@ -22,6 +66,10 @@ Requires **Node.js 22.5+** (tested with Node 24; uses the built-in `node:sqlite`
 npm install
 npm run dev          # app + API on http://localhost:5173 (database: server/data/cleantrack.db)
 ```
+
+The screens reload on their own while you edit, but the **API does not**: restart `npm run dev` after server
+changes. On start the server applies any new database migration (`server/migrations`), so back up
+`server/data/cleantrack.db*` first when a migration was added.
 
 Production:
 
@@ -39,32 +87,88 @@ npm run test:e2e                  # full workflow in a real browser (temporary d
 npm run lint
 ```
 
-### Demo accounts
+### Demo accounts (development only)
 
-| App | Sign in | Password |
-|---|---|---|
-| Admin | admin@cleantrack.gov | SuperAdmin#2025 (or **Auto Fill**) |
-| Resident | maria.santos@email.com or 0917 555 0192 | resident123 (or **Try the demo**) |
-| Driver | driver.ortiz@cleantrack.ph | driver123 (or **Try the demo**) |
+A **new, empty development database** gets three demo accounts: Admin `admin@cleantrack.gov`, Resident
+`maria.santos@email.com` / `0917 555 0192`, Driver `driver.ortiz@cleantrack.ph`. Their passwords are kept on the
+server only (`server/demoAccounts.js`) and are **not** in the website's code. Change them (Settings → My Account /
+Profile → Change Password) before any real use.
 
-Change these passwords (Settings → My Account / Profile → Change Password) before any real use.
+The **Demo Sign-In** / **Try the demo** buttons appear only in `npm run dev` **and** only when the server is started
+with `CLEANTRACK_DEMO_LOGIN=true`. They never appear in a production build, and the server refuses demo sign-in when
+`NODE_ENV=production`.
+
+A **new production database** gets no demo accounts: only an Admin account from `CLEANTRACK_ADMIN_PASSWORD` (and
+`CLEANTRACK_ADMIN_EMAIL`, default `admin@cleantrack.gov`). An existing database keeps its accounts and passwords.
+
+### Security settings
+
+- **`CLEANTRACK_SECRET`** signs sign-in tokens. **Required in production** (`npm start` stops with a message if it
+  is missing, shorter than 32 characters or a placeholder; the value is never printed). Use a long random value, set
+  it only in the server environment (`.env`, Codespaces secrets or the host's settings), never commit it and never
+  put it in a `VITE_*` variable. In development, without it the server uses a secret stored in the database (with a
+  warning). **Setting or changing it signs everyone out once** (existing tokens stop working).
+- **Failed sign-ins** (kept in server memory, cleared when the server restarts): after 5 wrong passwords for one
+  account within 15 minutes that account waits 1 minute, then 2, 4, 8, up to 15 minutes for each further failure;
+  after 20 failures from one network address within 15 minutes that address waits 15 minutes. Waits are temporary,
+  the message is the same whether or not the account exists, and a successful sign-in clears the account's count.
+  Changing a password has the same limit for wrong current passwords.
+- **`CLEANTRACK_TRUST_PROXY`**: set (e.g. `1`) only when `npm start` runs behind a reverse proxy, so each visitor's
+  own address is limited instead of the proxy's. People sharing one address (e.g. one barangay Wi-Fi) share the
+  per-address limit.
+- **Changing a password** (6-128 characters, not only spaces, different from the current one) signs that account out
+  on its other devices; the device that changed it stays signed in.
 
 ## Configuration (optional)
 
-Copy `.env.example` to `.env`. Nothing is required for the demo.
+Copy `.env.example` to `.env`. Nothing is required for development; production needs `CLEANTRACK_SECRET` (and
+`CLEANTRACK_ADMIN_PASSWORD` for a new database).
 
 | Variable | Purpose |
 |---|---|
 | `PORT` | Port for `npm start` (default 3000) |
 | `DB_PATH` | SQLite file (default `server/data/cleantrack.db`) |
-| `CLEANTRACK_SECRET` | Secret for sign-in tokens (otherwise generated and stored in the database) |
+| `CLEANTRACK_SECRET` | Secret for sign-in tokens. Required in production (32+ random characters); see Security settings |
+| `CLEANTRACK_ADMIN_PASSWORD`, `CLEANTRACK_ADMIN_EMAIL` | Admin account for a new, empty production database (password 12+ characters) |
+| `CLEANTRACK_DEMO_RESET` | `true` allows Demo Reset, on a demo copy only (`npm run dev:demo` sets it; never in production) |
+| `CLEANTRACK_DEMO_LOGIN` | `true` shows demo sign-in buttons in `npm run dev` only (never in production) |
+| `CLEANTRACK_TRUST_PROXY` | Trust the reverse proxy's client address (production behind a proxy only) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email sending. **Without `SMTP_HOST` and `MAIL_FROM`, emails are logged as "not configured" and are not sent.** |
 | `CLEANTRACK_TICK_MS` | How often automatic notifications run (default 15000 ms) |
+
+## Demo Reset (testing again and again)
+
+Demo Reset works on a **separate demo copy** of the database, never on the main one:
+
+```bash
+npm run demo:setup     # copy the main database into server/data/demo/ (main file only read; activity cleared)
+npm run dev:demo       # run the app on the demo copy, Demo Reset switched on, email off
+```
+
+Settings → **5. Demo Data** → **Reset Demo Data** asks twice (the second time you type `RESET DEMO DATA`).
+It puts the demo copy back to the demo starting point: the **route setup** (routes, pickup points, depots, schedules,
+and which route each truck and resident has) and the **activity** (collection runs and records, resident reports and
+pick-up check answers, driver problem reports, notifications, broadcasts, the email log and the simulated GPS
+history); every truck returns to the depot. **Kept**: accounts and passwords, truck, driver, crew and resident
+records, suspended dates and settings (e.g. the Hagonoy map centre). Configure the Hagonoy routes first (in the main
+database or the demo copy), then save that as the starting point.
+`npm run demo:setup -- --save-baseline` makes the demo copy's current data the new starting point
+(`--replace` makes a fresh copy, `--keep-activity` keeps the main database's activity in it).
+
+The server checks on every request and refuses unless **all** of these hold: not production (`NODE_ENV`),
+`CLEANTRACK_DEMO_RESET=true`, no Supabase/PostgreSQL setting in the environment (`SUPABASE_URL`,
+`SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, ...), the database file is marked as a demo copy and is not
+`server/data/cleantrack.db`, and the demo starting point is present and valid. It also needs a signed-in admin, the
+typed confirmation, one reset at a time and 10 seconds between resets. With `npm run dev` / `npm start` Settings shows
+it as locked.
 
 ## How it works
 
 - **Server** (`server/`): Express API + SQLite. Tables are created by `server/migrations/001_init.sql`.
-  Existing data is never reset automatically (only **Settings → Reset Demo Data**, with confirmation).
+  Demo data is added only to an empty database. **Demo Reset** works only on a demo copy (see "Demo Reset" below);
+  on the main database it is locked and the server refuses `POST /api/admin/reset`.
+- **Time zone**: every "today", weekday and clock time (collection days, Start Route, reminders, Pick Up Check) is
+  Philippine time (**Asia/Manila**, UTC+08:00), whatever time zone the server or phone uses (`src/utils/format.js`).
 - **Sign-in**: passwords hashed with scrypt; signed tokens that expire after 7 days; disabled accounts are refused.
 - **Permissions & validation**: `server/policy.js` checks every action on the server (who may do it, valid input,
   conflicts such as changing the driver during a route). Residents only receive their own reports and profile.
@@ -93,13 +197,15 @@ Copy `.env.example` to `.env`. Nothing is required for the demo.
 
 ### Collection days
 
-The official collection days are **Monday, Wednesday and Friday only** (`src/data/schedule.js`, used by all three
-apps and the server). Admins can change the pickup time of those days, not the days. On other days the driver
+Each route's collection days come from its own active schedules (Routes & Schedules: add, edit, deactivate or
+delete; any days, start and end time). A route without an active schedule has no collection days or times. Only a
+brand-new, empty development database gets a sample route with a sample Monday/Wednesday/Friday schedule. On days a
+route does not collect its driver
 cannot start a regular route and residents get no pickup reminder or Pick Up Check; a stop the office records on
 another day is saved as a **special** run. Residents are not asked to sort waste by type.
 
-**Suspended pickups** (Routes & Schedules): the admin can mark a future Monday/Wednesday/Friday as a
-suspension, with a reason (only Mon/Wed/Fri can be picked in the calendar). That date then has no regular pickup anywhere (no Start Route, reminder or
+**Suspended pickups** (Routes & Schedules): the admin can mark a future collection day as a suspension, with a
+reason (only dates on which some route collects can be picked). That date then has no regular pickup anywhere (no Start Route, reminder or
 Pick Up Check), residents get a message, and the Resident calendar shows it.
 
 **Official Philippine holidays (Resident app only)**: `src/resident/data/phHolidays.js` lists each year's nationwide
@@ -118,24 +224,24 @@ today"; X = they could not dispose, or a Pick Up Check was sent, the day passed 
 
 ### Admin: Truck Management
 
-**Truck Management** lists every registered truck. The **service truck** runs the collection route: it is the truck on
-Live Tracking, in the Driver app and on the Collector's Management roster. Other trucks are **reserve trucks**.
+**Truck Management** lists every registered truck with its route, driver and status. Each collection route has
+**one dedicated truck**.
 
 - **Add Truck**: Truck ID (fixed after adding), plate number, vehicle type, year, model, capacity, fuel type, odometer,
   next service and status. Truck IDs and plate numbers must be unique (`abc 1024` and `ABC-1024` count as the same
-  plate). A new truck starts as a reserve truck with no driver.
-- **Edit / status**: any truck can be edited. Reserve trucks are **Active**, **Inactive** or **Under maintenance**; the
-  service truck can also be Delayed or on Standby. While the service truck is Inactive or Under maintenance, the route
-  cannot start (Driver app and server).
-- **Make Service Truck** (reserve truck that is Active, no route in progress, simulated truck stopped): that truck
-  takes the route, and the driver on duty and the Morning/Afternoon roster move to it. The old service truck becomes a
-  reserve truck and keeps its records.
-- **Delete** asks for confirmation and is refused for the service truck, a truck that still has collectors, or a
-  truck with saved collection runs (set it to Inactive instead, so run history stays complete).
+  plate). A new truck has no route and no driver.
+- **Assign Route**: gives the truck its route; a route that already has another truck cannot be chosen. Refused
+  while the truck's route is in progress or its simulated truck is moving.
+- **Assign Driver**: the driver on duty, from that truck's shift roster (Collector's Management).
+- **Edit / status**: any truck can be edited: **Active**, **Inactive** or **Under maintenance** (a truck with a route
+  can also be Delayed or on Standby). While a truck is Inactive or Under maintenance its route cannot start.
+- **Delete** asks for confirmation and is refused for a truck that has a route, a route in progress, collectors, or
+  saved collection runs (set it to Inactive instead, so run history stays complete).
 - Clicking a row shows that truck's details and maintenance history; **Log Maintenance** works for any truck.
 
-Trucks are stored in the existing `trucks` and `maintenance_records` tables (no migration): the service truck is the
-row with a `route_id`. Year and model are stored together in the `model` column (e.g. `2021 Hino 300`), as before.
+Trucks are stored in the `trucks` and `maintenance_records` tables; each truck's route (`route_id`, one truck per
+route), driver on duty and simulated GPS session (`truck_sessions`, migration 009). Year and model are stored together
+in the `model` column (e.g. `2021 Hino 300`).
 
 ### Admin: Collector's Management, profile, sign-in
 

@@ -6,11 +6,12 @@ import ToggleRow from '../../components/ToggleRow.jsx'
 import { useData } from '../../store/dataContext.js'
 import { useResident } from '../../auth/useAccount.js'
 import { barangay } from '../../data/barangay.js'
-import { dayOfDate, exceptionLabel, scheduleLabel } from '../../data/schedule.js'
+import { dayOfDate, exceptionLabel } from '../../data/schedule.js'
+import { collectionsOn, hasNoSchedule, isRouteCollectionDate, routeDaysLabel } from '../../store/fleet.js'
 import { calendarLegend, dayStatus } from '../../data/calendarStatus.js'
 import { feedbackReasonLabel } from '../../data/collectionFeedback.js'
 import { holidayTypes, holidaysListedFor } from '../data/phHolidays.js'
-import { formatDate, localDateISO, todayISO } from '../../utils/format.js'
+import { formatDate, localDateISO, manilaDateISO, todayISO } from '../../utils/format.js'
 import './ResidentPages.css'
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -37,13 +38,15 @@ export default function SchedulePage() {
   const [selected, setSelected] = useState(today)
 
   // Days a Pick Up Check was sent (from the saved notifications).
-  const checkDates = new Set(data.notifications.filter((n) => n.kind === 'pickup-check' && n.key).map((n) => n.key.replace('pickup-check-', '')))
+  const checkDates = new Set(data.notifications.filter((n) => n.kind === 'pickup-check' && n.key).map((n) => n.key.slice('pickup-check-'.length, 'pickup-check-'.length + 10)))
   const ctx = {
     today,
     exceptions: data.scheduleExceptions ?? [],
     feedback: data.collectionFeedback ?? [],
     checkDates,
-    since: resident.createdAt ? localDateISO(resident.createdAt) : '',
+    since: resident.createdAt ? manilaDateISO(resident.createdAt) : '',
+    // Pickup days of the resident's route (its own schedules, else Mon/Wed/Fri).
+    collects: (d) => isRouteCollectionDate(data, data.route, d),
   }
 
   // Calendar cells: blanks before the 1st, then each day of the month.
@@ -58,7 +61,8 @@ export default function SchedulePage() {
   }
 
   const sel = dayStatus(selected, ctx)
-  const pickupWindow = data.weeklySchedule.find((d) => d.day === dayOfDate(selected))?.window
+  const pickupWindow = collectionsOn(data, data.route, selected).map((c) => (c.label ? `${c.label} ${c.window}` : c.window)).join(' · ')
+  const scheduleLabel = routeDaysLabel(data.route)
 
   function setReminders(value) {
     dispatch({ type: 'resident/update', payload: { id: resident.id, patch: { prefs: { ...resident.prefs, scheduleReminders: value } } } })
@@ -76,7 +80,13 @@ export default function SchedulePage() {
       <div className="ct-alert">
         <CalendarDays size={15} />
         <span>
-          The garbage truck comes on <strong>{scheduleLabel}</strong> only. Put your tied garbage bags out before the pickup time.
+          {hasNoSchedule(data.route) ? (
+            'No pickup days are set for your route yet. The barangay office adds them.'
+          ) : (
+            <>
+              The garbage truck comes on <strong>{scheduleLabel}</strong> only. Put your tied garbage bags out before the pickup time.
+            </>
+          )}
         </span>
       </div>
 

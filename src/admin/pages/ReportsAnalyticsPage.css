@@ -109,3 +109,15 @@
 .fa-legend .status-badge + * {
   margin-right: 6px;
 }
+
+/* Filters: route, truck, dates, collection run. */
+.analytics-filters {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 0;
+  border: 0;
+}
+
+.analytics-filters .ct-input {
+  width: auto;
+}

@@ -7,6 +7,7 @@ import Logo from '../../components/Logo.jsx'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import { useAuth } from '../../auth/authContext.js'
 import { useIsSignedIn } from '../../auth/useAccount.js'
+import { useDemoLogin } from '../../auth/useDemoLogin.js'
 import { demoUsers } from '../../data/users.js'
 import { drivers } from '../../data/drivers.js'
 import { truck } from '../../data/truck.js'
@@ -17,7 +18,9 @@ const demoDriver = drivers.find((d) => d.id === demoUsers.driver.id)
 
 // PDF page 44
 export default function LoginPage() {
-  const { login } = useAuth()
+  const { login, loginDemo } = useAuth()
+  // Development only, when the server allows it (never in production builds).
+  const demoEnabled = useDemoLogin()
   const signedIn = useIsSignedIn('driver')
   const location = useLocation()
 
@@ -31,6 +34,16 @@ export default function LoginPage() {
 
   // Once signed in, go to the page they originally asked for (or the app's home).
   if (signedIn) return <Navigate to={location.state?.from || '/driver'} replace />
+
+  // Demo sign-in (development only): the server signs in the demo account;
+  // no password is stored in the app.
+  async function demoSignIn() {
+    if (busy) return
+    setBusy(true)
+    const res = await loginDemo('driver', remember)
+    setBusy(false)
+    if (!res.ok) setError(res.error || 'Demo sign-in is not available.')
+  }
 
   async function signIn(emailValue, passwordValue) {
     if (busy) return
@@ -133,22 +146,27 @@ export default function LoginPage() {
             Sign In to Shift <ArrowRight size={16} />
           </button>
 
-          <div className="ct-divider-text">OR</div>
+          {import.meta.env.DEV && demoEnabled && (
+            <>
+              <div className="ct-divider-text">OR</div>
 
-          <button
-            type="button"
-            className="m-auth__quick"
-            onClick={() => signIn(demoUsers.driver.email, demoUsers.driver.password)}
-          >
-            <Zap size={18} />
-            <span>
-              Try the demo as {demoDriver.name}
-              <small>
-                Truck {truck.id} · morning route
-              </small>
-            </span>
-            <ArrowRight size={16} />
-          </button>
+              <button
+                type="button"
+                className="m-auth__quick"
+                onClick={demoSignIn}
+                disabled={busy}
+              >
+                <Zap size={18} />
+                <span>
+                  Try the demo as {demoDriver.name}
+                  <small>
+                    Truck {truck.id} · morning route
+                  </small>
+                </span>
+                <ArrowRight size={16} />
+              </button>
+            </>
+          )}
         </form>
 
         <div className="ct-alert">

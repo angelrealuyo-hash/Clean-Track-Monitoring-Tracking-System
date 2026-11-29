@@ -19,7 +19,6 @@ import { useTruckForResident } from '../components/useTruckForResident.js'
 import CollectionFeedbackCard from '../components/CollectionFeedbackCard.jsx'
 import { notificationsForResident } from '../../store/selectors.js'
 import { formatDateTime } from '../../utils/format.js'
-import { scheduleLabel } from '../../data/schedule.js'
 import Avatar from '../../components/Avatar.jsx'
 import './ResidentPages.css'
 
@@ -70,7 +69,7 @@ export default function HomePage() {
               <dt>
                 <RouteIcon size={13} /> Area
               </dt>
-              <dd>{route.shortName}</dd>
+              <dd>{route.shortName || route.name}</dd>
             </dl>
             <div className="ct-alert res-gap">
               <CircleCheck size={15} />
@@ -81,12 +80,20 @@ export default function HomePage() {
           <p className="res-gap">
             {t.todayException
               ? `No pickup today: ${t.todayException.reason}. `
-              : `No pickup today (${t.today}). Pickup days are ${scheduleLabel}. `}
+              : t.noSchedule
+                ? 'No pickup days are set for your route yet. '
+                : `No pickup today (${t.today}). Pickup days are ${t.daysLabel}. `}
             <Link to="/resident/schedule">See the pickup days</Link>.
           </p>
         )}
       </section>
 
+      {!resident.routeId && (t.data.routeOptions ?? []).length > 0 && (
+        <Link to="/resident/profile#route" className="m-card res-route-prompt">
+          <strong>Choose your collection route</strong>
+          <span className="m-muted">So your pickup days, truck and alerts match your street.</span>
+        </Link>
+      )}
       {t.collectionToday && <CollectionFeedbackCard resident={resident} />}
 
       <section className="m-card m-card--flush" aria-label="Truck location">
@@ -96,13 +103,9 @@ export default function HomePage() {
           </strong>
           <StatusBadge tone="amber">Demo location</StatusBadge>
         </div>
-        {t.error ? (
-          <p className="ct-empty">{t.error}</p>
-        ) : (
-          <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
-            <TrackingMap className="m-map" route={route} state={state} progress={progress} truckLabel={truck.id} />
-          </ErrorBoundary>
-        )}
+        <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
+          <TrackingMap className="m-map" route={route} state={state} progress={progress} truckLabel={truck.id} notice={t.error} mapCenter={data.settings?.mapCenter} />
+        </ErrorBoundary>
         <Link to="/resident/track" className="res-card-link">
           See the truck on the map <ArrowRight size={14} />
         </Link>

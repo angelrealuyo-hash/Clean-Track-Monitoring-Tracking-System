@@ -1,16 +1,17 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, Bell, Building2, Phone, Database, KeyRound, RotateCcw, Save, SlidersHorizontal, Truck, UserCog } from 'lucide-react'
+import { ArrowLeft, Bell, Building2, Phone, Database, KeyRound, MapPin, Save, SlidersHorizontal, Truck, UserCog } from 'lucide-react'
 import ChangePasswordModal from '../../components/ChangePasswordModal.jsx'
+import DemoResetPanel from '../components/DemoResetPanel.jsx'
 import AvatarPicker from '../../components/AvatarPicker.jsx'
 import { useAuth } from '../../auth/authContext.js'
 import PageHeader from '../components/PageHeader.jsx'
 import Field from '../../components/Field.jsx'
-import ConfirmModal from '../../components/ConfirmModal.jsx'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import { useData } from '../../store/dataContext.js'
 import { useToast } from '../../components/toast/toastContext.js'
 import { defaultSettings } from '../../store/initialData.js'
+import { parseCoordinate } from '../../data/mapCenter.js'
 import '../components/AdminPage.css'
 import './SettingsPage.css'
 
@@ -52,11 +53,13 @@ function Section({ icon: Icon, title, subtitle, tag, children }) {
 
 // PDF pages 32-33
 export default function SettingsPage() {
-  const { data, dispatch, reset } = useData()
+  const { data, dispatch } = useData()
   const toast = useToast()
   const [draft, setDraft] = useState(data.settings)
+  // Map centre typed as text (empty = not set; nothing is guessed).
+  const centerText = (c) => ({ lat: c ? String(c[0]) : '', lng: c ? String(c[1]) : '' })
+  const [center, setCenter] = useState(() => centerText(data.settings.mapCenter))
   const [errors, setErrors] = useState({})
-  const [confirmReset, setConfirmReset] = useState(false)
   const [pwOpen, setPwOpen] = useState(false)
   const [photoSaving, setPhotoSaving] = useState(false)
 
@@ -70,7 +73,7 @@ export default function SettingsPage() {
   }
   const { sessions } = useAuth()
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(data.settings)
+  const dirty = JSON.stringify(draft) !== JSON.stringify(data.settings) || JSON.stringify(center) !== JSON.stringify(centerText(data.settings.mapCenter))
   const set = (key, cast = (v) => v) => (e) =>
     setDraft((d) => ({ ...d, [key]: cast(e.target.type === 'checkbox' ? e.target.checked : e.target.value) }))
 
@@ -80,21 +83,28 @@ export default function SettingsPage() {
     if (name && name.length < 3) errs.barangayName = 'Use at least 3 characters, or leave it empty.'
     const phone = (draft.officePhone ?? '').trim()
     if (phone && !/^\+?[\d\s()-]{7,20}$/.test(phone)) errs.officePhone = 'Use digits, spaces, ( ) - and + only, e.g. (02) 8123 4567.'
+    const lat = parseCoordinate(center.lat, 90)
+    const lng = parseCoordinate(center.lng, 180)
+    const centerEmpty = !center.lat.trim() && !center.lng.trim()
+    if (!centerEmpty && (lat === null || lng === null)) errs.mapCenter = 'Enter both: latitude -90 to 90 and longitude -180 to 180 (e.g. 14.123456 and 121.123456), or leave both empty.'
     setErrors(errs)
     if (Object.keys(errs).length) {
       toast('Please fix the highlighted fields', 'error')
       return
     }
-    const clean = { ...draft, barangayName: draft.barangayName.trim(), officePhone: phone }
+    const mapCenter = centerEmpty ? null : [Number(lat.toFixed(6)), Number(lng.toFixed(6))]
+    const clean = { ...draft, barangayName: draft.barangayName.trim(), officePhone: phone, mapCenter }
     dispatch({ type: 'settings/update', payload: clean }).then((res) => {
       if (!res.ok) return
       setDraft(clean)
+      setCenter(centerText(mapCenter))
       toast('Settings saved')
     })
   }
 
   function cancel() {
     setDraft(data.settings)
+    setCenter(centerText(data.settings.mapCenter))
     setErrors({})
   }
 
@@ -194,6 +204,23 @@ export default function SettingsPage() {
             />
           </div>
         </Field>
+        <Field
+          label="Map Centre (optional)"
+          htmlFor="st-center-lat"
+          error={errors.mapCenter}
+          hint="Where maps open when a route has no pins yet (e.g. while placing a new route's depot). Use verified coordinates of the barangay; leave empty until you have them."
+        >
+          <div className="ct-form-grid">
+            <div className="ct-input-group">
+              <MapPin size={16} />
+              <input id="st-center-lat" inputMode="decimal" placeholder="Latitude (not set)" aria-label="Map centre latitude" value={center.lat} onChange={(e) => setCenter((c) => ({ ...c, lat: e.target.value }))} aria-invalid={!!errors.mapCenter} />
+            </div>
+            <div className="ct-input-group">
+              <MapPin size={16} />
+              <input id="st-center-lng" inputMode="decimal" placeholder="Longitude (not set)" aria-label="Map centre longitude" value={center.lng} onChange={(e) => setCenter((c) => ({ ...c, lng: e.target.value }))} aria-invalid={!!errors.mapCenter} />
+            </div>
+          </div>
+        </Field>
       </Section>
 
       <Section icon={Truck} title="2. Collection Target" subtitle="Used on the Dashboard and in Reports & Analytics" tag="Rules">
@@ -258,40 +285,10 @@ export default function SettingsPage() {
         </ul>
       </Section>
 
-      <Section icon={Database} title="5. Demo Data" subtitle="Restore the starting demo data on the server (for demonstrations)">
-        <div className="settings-toggle">
-          <div>
-            <strong>Reset all demo data</strong>
-            <p>Restores the original truck, drivers, route, reports, notifications and settings.</p>
-          </div>
-          <button type="button" className="ct-btn ct-btn--danger" onClick={() => setConfirmReset(true)}>
-            <RotateCcw size={15} /> Reset Demo Data
-          </button>
-        </div>
+      <Section icon={Database} title="5. Demo Data" subtitle="Demo Reset works only on a demo copy of the database">
+        <DemoResetPanel />
       </Section>
 
-      <footer className="settings-footer">
-        <Link to="/admin" className="settings-back">
-          <ArrowLeft size={14} /> Back to Dashboard
-        </Link>
-        <div className="admin-page__actions">{actions}</div>
-      </footer>
-
-      {confirmReset && (
-        <ConfirmModal
-          title="Reset Demo Data"
-          confirmLabel="Reset Everything"
-          onClose={() => setConfirmReset(false)}
-          onConfirm={() => {
-            reset()
-            setDraft({ ...defaultSettings })
-            setErrors({})
-            toast('Demo data reset')
-          }}
-        >
-          <p>This replaces ALL data in the CleanTrack database with the starting demo data: truck, drivers, route, schedule, reports, notifications, collection runs, settings and resident accounts. Only use it for demonstrations.</p>
-        </ConfirmModal>
-      )}
       {pwOpen && <ChangePasswordModal onClose={() => setPwOpen(false)} />}
     </div>
   )

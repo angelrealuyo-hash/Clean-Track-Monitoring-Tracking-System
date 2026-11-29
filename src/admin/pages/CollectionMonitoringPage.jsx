@@ -28,8 +28,9 @@ import { useToast } from '../../components/toast/toastContext.js'
 import { currentRun, getCollectionSummary, getStopStatus, stopStatusMeta } from '../../store/selectors.js'
 import { isCollectionStop, SIMULATION_LABEL } from '../../services/trackingSimulation.js'
 import { downloadCsv } from '../../utils/csv.js'
-import { formatDateTime, formatTime, localDateISO, todayISO } from '../../utils/format.js'
-import { exceptionOn, isPickupDate, scheduleLabel } from '../../data/schedule.js'
+import { formatDateTime, formatStamp, formatTime, manilaDateISO, todayISO } from '../../utils/format.js'
+import { exceptionOn } from '../../data/schedule.js'
+import { isRouteCollectionDate, routeDaysLabel } from '../../store/fleet.js'
 import '../components/AdminPage.css'
 import './CollectionMonitoringPage.css'
 
@@ -60,7 +61,7 @@ export default function CollectionMonitoringPage() {
   const [purok, setPurok] = useState('all')
   const [status, setStatus] = useState('all')
   const [selectedId, setSelectedId] = useState(stops[0]?.stop.id ?? null)
-  const [modal, setModal] = useState(null) // 'missed' | 'clearAll' | 'endRun'
+  const [modal, setModal] = useState(null) // 'missed' | 'clearOne' | 'clearAll' | 'endRun'
   const runOpen = Boolean(run && run.id === data.activeRunId)
 
   const q = query.trim().toLowerCase()
@@ -93,7 +94,7 @@ export default function CollectionMonitoringPage() {
         stopStatusMeta[s.status].label,
         s.manual ? recordedBy(s.manual) : '',
         s.manual?.note ?? '',
-        s.manual ? new Date(s.manual.at).toLocaleString('en-PH') : '',
+        s.manual ? formatStamp(s.manual.at) : '',
       ]),
     )
     toast('Collection log exported')
@@ -108,7 +109,7 @@ export default function CollectionMonitoringPage() {
       <PageHeader
         title="Collection Monitoring"
         badge="Today"
-        subtitle="Pickup points on today's route. Results are recorded by the driver (or here by the office)."
+        subtitle={`${data.truck.id} · ${data.route.name}: pickup points on today's route. Results are recorded by the driver (or here by the office). Choose another truck in the top bar.`}
         actions={
           <>
             <button type="button" className="ct-btn ct-btn--secondary" onClick={exportLog}>
@@ -144,9 +145,9 @@ export default function CollectionMonitoringPage() {
           </span>
         ) : (
           <span>
-            {isPickupDate(todayISO(), data.scheduleExceptions)
+            {(isRouteCollectionDate(data, data.route, todayISO()) && !exceptionOn(todayISO(), data.scheduleExceptions))
               ? 'No collection run yet today. It starts when the driver taps Start Route (or when you record a stop here).'
-              : `No regular collection today (${exceptionOn(todayISO(), data.scheduleExceptions)?.reason ?? `official days: ${scheduleLabel}`}). A stop you record here is saved as a special collection.`}
+              : `No regular collection today (${exceptionOn(todayISO(), data.scheduleExceptions)?.reason ?? `${data.route.name} collects on ${routeDaysLabel(data.route)}`}). A stop you record here is saved as a special collection.`}
           </span>
         )}
       </div>
@@ -286,12 +287,7 @@ export default function CollectionMonitoringPage() {
                   type="button"
                   className="ct-btn ct-btn--secondary"
                   disabled={!selected.manual}
-                  onClick={() => {
-                    dispatch({ type: 'collection/clear', payload: { stopId: selected.stop.id } }).then((res) => {
-                      if (!res.ok) return
-                      toast('Result cleared')
-                    })
-                  }}
+                  onClick={() => setModal('clearOne')}
                 >
                   <RotateCcw size={15} /> Clear Result
                 </button>
@@ -373,6 +369,23 @@ export default function CollectionMonitoringPage() {
           </p>
         </ConfirmModal>
       )}
+      {modal === 'clearOne' && selected && (
+        <ConfirmModal
+          title="Clear Result"
+          confirmLabel="Clear Result"
+          onClose={() => setModal(null)}
+          onConfirm={() => {
+            dispatch({ type: 'collection/clear', payload: { stopId: selected.stop.id } }).then((res) => {
+              if (!res.ok) return
+              toast('Result cleared')
+            })
+          }}
+        >
+          <p>
+            Remove the recorded result of <strong>{selected.stop.name}</strong>? The stop goes back to Not yet. Use only to correct a mistake.
+          </p>
+        </ConfirmModal>
+      )}
       {modal === 'clearAll' && (
         <ConfirmModal
           title="Clear Results"
@@ -396,7 +409,7 @@ export default function CollectionMonitoringPage() {
 function DriverIssuesCard({ issues }) {
   const shown = issues.slice(0, 15)
   const today = todayISO()
-  const todayCount = issues.filter((x) => localDateISO(x.reportedAt) === today).length
+  const todayCount = issues.filter((x) => manilaDateISO(x.reportedAt) === today).length
   return (
     <article className="ct-card collection-issues">
       <div className="ct-card__header">

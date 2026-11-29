@@ -24,13 +24,27 @@ const tel = (n) => `tel:${n.replace(/[^\d+]/g, '')}`
 // PDF page 41
 export default function ProfilePage() {
   const [pwOpen, setPwOpen] = useState(false)
-  const { dispatch } = useData()
+  const { data, dispatch } = useData()
   const resident = useResident()
   const toast = useToast()
   const [editing, setEditing] = useState(false)
   const update = (patch) => dispatch({ type: 'resident/update', payload: { id: resident.id, patch } })
   const activePrefs = Object.values(resident.prefs).filter(Boolean).length
   const [photoSaving, setPhotoSaving] = useState(false)
+
+  // The collection route the resident chose (from the routes the barangay
+  // office set up). It decides their pickup days, truck and route messages.
+  const routes = data.routeOptions ?? []
+  const [routeChoice, setRouteChoice] = useState(resident.routeId ?? '')
+  const [routeSaving, setRouteSaving] = useState(false)
+  const chosenRoute = routes.find((r) => r.id === resident.routeId)
+  function saveRoute() {
+    setRouteSaving(true)
+    update({ routeId: routeChoice || null }).then((res) => {
+      setRouteSaving(false)
+      if (res.ok) toast(routeChoice ? 'Collection route saved' : 'Collection route cleared')
+    })
+  }
 
   function setPhoto(photo) {
     setPhotoSaving(true)
@@ -55,6 +69,32 @@ export default function ProfilePage() {
         <div className="res-gap">
           <AvatarPicker value={resident.photo ?? null} onChange={setPhoto} initials={resident.initials} name={resident.name} busy={photoSaving} size={64} />
         </div>
+      </section>
+
+      <section className="m-card" id="route" aria-label="My collection route">
+        <div className="m-row m-row--between">
+          <h2 className="m-h2">My Collection Route</h2>
+          {chosenRoute ? <span className="ct-tag">Saved</span> : <StatusBadge tone="amber">Not chosen</StatusBadge>}
+        </div>
+        <p className="m-muted res-gap">
+          {chosenRoute
+            ? `Your pickup days, truck and route messages follow ${chosenRoute.name}.`
+            : 'Choose the route that collects on your street. Until then, you follow the truck that serves your purok.'}
+        </p>
+        <label className="res-gap" htmlFor="pf-route">
+          <span className="m-muted">Route</span>
+        </label>
+        <select id="pf-route" className="ct-input" value={routeChoice} onChange={(e) => setRouteChoice(e.target.value)}>
+          <option value="">Not chosen</option>
+          {routes.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="ct-btn ct-btn--primary ct-btn--block res-gap" disabled={routeSaving || routeChoice === (resident.routeId ?? '')} onClick={saveRoute}>
+          <Truck size={15} /> Save Route
+        </button>
       </section>
 
       <section className="m-card">

@@ -12,6 +12,7 @@ import SignOutConfirm from '../../components/SignOutConfirm.jsx'
 import { priorityMeta } from '../../store/selectors.js'
 import { formatDateTime } from '../../utils/format.js'
 import TopbarDropdown from './TopbarDropdown.jsx'
+import ViewingTruckSelect from './ViewingTruckSelect.jsx'
 import { adminNavGroups, findNavItem } from './adminNav.js'
 import './AdminLayout.css'
 
@@ -34,9 +35,7 @@ export default function AdminLayout() {
   const unreadAdmin = adminFeed.filter((n) => !n.read).length
   // Newest first; the dropdown shows a short preview.
   const preview = [...adminFeed].sort((a, b) => String(b.time).localeCompare(String(a.time))).slice(0, 5)
-  const truckCount = 1 + (data.reserveTrucks?.length ?? 0)
   const badges = {
-    truck: { text: `${truckCount} ${truckCount === 1 ? 'Truck' : 'Trucks'}`, className: 'admin-nav__badge--soft' },
     reports: openReports ? { text: openReports, className: 'admin-nav__badge--amber' } : null,
     notifications: unreadAdmin ? { text: unreadAdmin, className: 'admin-nav__badge--red' } : null,
   }
@@ -140,6 +139,7 @@ export default function AdminLayout() {
             <strong>{current?.label ?? 'Admin'}</strong>
           </nav>
           <div className="admin-topbar__right">
+            <ViewingTruckSelect />
             <StatusBadge tone="green">Simulated Demo Mode</StatusBadge>
             <TopbarDropdown
               open={dropdown === 'notifications'}
