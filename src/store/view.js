@@ -58,6 +58,8 @@ export function viewFor(full, user) {
       completionTarget: state.settings.completionTarget,
       simulationIntervalMs: state.settings.simulationIntervalMs,
       officePhone: state.settings.officePhone ?? '',
+      // Where maps open when there is no route to show (Settings → General → Map Centre).
+      mapCenter: state.settings.mapCenter ?? null,
     },
   }
 

@@ -3,6 +3,7 @@
 // browser cannot pretend to be someone else). Returns the cleaned action plus
 // side effects (accounts, emails) for the server to run after saving.
 import { currentRun } from '../src/store/dataReducer.js'
+import { passwordProblem } from './security.js'
 import { isCollectionStop } from '../src/services/trackingSimulation.js'
 import { userKeyOf } from '../src/store/view.js'
 import { normalizePhone } from '../src/utils/validate.js'
@@ -26,7 +27,6 @@ import {
   activeRunIdOf,
   isMoving,
   primaryTruckId,
-  purokTakenBy,
   rosterTruckOfDriver,
   routeById,
   routeOfStop,
@@ -46,10 +46,11 @@ import {
   anyRouteCollects,
   collectionsOn,
   isRouteCollectionDate,
+  hasNoSchedule,
   routeDaysLabel,
   usesOwnSchedules,
 } from '../src/store/fleet.js'
-import { COLLECTION, WEEK_DAYS, exceptionKinds, exceptionOn, isCollectionDay, scheduleLabel } from '../src/data/schedule.js'
+import { WEEK_DAYS, exceptionKinds, exceptionOn } from '../src/data/schedule.js'
 import { barangay } from '../src/data/barangay.js'
 import { feedbackReasons } from '../src/data/collectionFeedback.js'
 import { crewRoles } from '../src/data/crew.js'
@@ -127,10 +128,9 @@ const ROLE_ACTIONS = {
   admin: new Set([
     'truck/add', 'truck/update', 'truck/delete', 'truck/setService', 'truck/assignRoute', 'truck/assignDriver', 'truck/logMaintenance',
     'driver/add', 'driver/update', 'driver/delete',
-    'route/add', 'route/delete', 'route/update', 'route/addSchedule', 'route/updateSchedule', 'resident/assignRoute', 'route/updateStop', 'route/addStop', 'route/removeStop', 'route/moveStop',
-    'schedule/update',
+    'route/add', 'route/delete', 'route/update', 'route/addSchedule', 'route/updateSchedule', 'route/deleteSchedule', 'resident/assignRoute', 'route/updateStop', 'route/addStop', 'route/removeStop', 'route/moveStop',
     'run/start', 'run/end', 'collection/mark', 'collection/clear', 'collection/clearAll',
-    'report/update', 'broadcast/add', 'settings/update',
+    'report/update', 'broadcast/add', 'settings/update', 'resident/setPassword',
     'crew/add', 'crew/update', 'crew/delete', 'admin/setPhoto',
     'schedule/addException', 'schedule/removeException',
     'notification/markRead', 'notification/markAllRead',
@@ -185,12 +185,11 @@ function rosterTruckId(state, truckIdIn, current) {
 }
 
 // One purok, one truck: a purok's pickup points stay on one route.
-function checkPurokFree(state, purok, routeId) {
-  const other = purokTakenBy(state, purok, routeId)
-  if (other) {
-    const owner = truckOfRoute(state, other.id)
-    fail(`${purok} is already served by ${other.name}${owner ? ` (${owner.id})` : ''}. One purok is served by one truck.`, 409)
-  }
+// A map location [latitude, longitude], rounded to 6 decimals (about 10 cm).
+function coordinates(v) {
+  if (!Array.isArray(v) || v.length !== 2 || !v.every((n) => typeof n === 'number' && Number.isFinite(n))) fail('Pick the location on the map, or type its latitude and longitude.')
+  if (Math.abs(v[0]) > 90 || Math.abs(v[1]) > 180) fail('That location is not valid (latitude -90 to 90, longitude -180 to 180).')
+  return [Number(v[0].toFixed(6)), Number(v[1].toFixed(6))]
 }
 
 // The same person may not be listed twice (e.g. a form sent twice).
@@ -421,6 +420,7 @@ export function prepareAction(state, user, action) {
       if (p.password) {
         if (!e) fail('Add an email so the driver can sign in.')
         if (String(p.password).length < 6) fail('Driver password must be at least 6 characters.')
+        if (passwordProblem(String(p.password))) fail(passwordProblem(String(p.password)))
         effects.push({ type: 'createDriverAccount', email: e, phone: driver.phone, password: String(p.password) })
       }
       return out(driver)
@@ -471,6 +471,7 @@ export function prepareAction(state, user, action) {
       }
       if (user.role === 'admin' && patchIn.password) {
         if (String(patchIn.password).length < 6) fail('Password must be at least 6 characters.')
+        if (passwordProblem(String(patchIn.password))) fail(passwordProblem(String(patchIn.password)))
         effects.push({ type: 'setDriverPassword', driverId: p.id, email: patch.email ?? target.email, phone: patch.phone ?? target.phone, password: String(patchIn.password) })
       }
       return out({ id: p.id, patch })
@@ -490,8 +491,10 @@ export function prepareAction(state, user, action) {
       if (routesOf(state).some((r) => sameName(r.name, name))) fail(`There is already a route called ${name}.`, 409)
       const startTime = p.startTime ? str(p.startTime, 'Start time', { max: 8 }) : ''
       if (startTime && !time12.test(startTime)) fail('Start time is not valid.')
-      // The depot (start and end of the route): the one sent, else the first route's depot.
-      const depotIn = p.depot ?? routesOf(state)[0]?.stops[0]?.coords ?? barangay.center
+      // The depot (start and end of the route): the one sent, else the first
+      // route's depot. No location is guessed when there is no route yet.
+      const depotIn = p.depot ?? routesOf(state)[0]?.stops[0]?.coords
+      if (depotIn === undefined) fail('Place the depot on the map (or type its latitude and longitude).')
       if (!Array.isArray(depotIn) || depotIn.length !== 2 || !depotIn.every(Number.isFinite) || Math.abs(depotIn[0]) > 90 || Math.abs(depotIn[1]) > 180)
         fail('The depot location is not valid.')
       return out({
@@ -526,13 +529,23 @@ export function prepareAction(state, user, action) {
       checkScheduleClash(found.route, patch, found.schedule.id)
       return out({ id: found.schedule.id, patch })
     }
+    case 'route/deleteSchedule': {
+      // Past trips keep their record (and the schedule ID stays used, so a
+      // new schedule never takes it). A trip in progress for it must end first.
+      const found = findSchedule(state, p.id)
+      if (!found) fail('That schedule does not exist.', 404)
+      if (p.routeId !== undefined && p.routeId !== found.route.id) fail(`That schedule belongs to ${found.route.name}, not this route.`, 409)
+      const open = state.runs.find((r) => r.scheduleId === found.schedule.id && r.status === 'in-progress')
+      if (open) fail(`A trip for this schedule is in progress (${open.truckId ?? 'truck'}). End it before deleting the schedule.`, 409)
+      return out({ id: found.schedule.id, routeId: found.route.id })
+    }
     case 'route/update': {
       // No routeId: the first truck's route (older screens send none).
       const route = routeById(state, p.routeId ?? routeOfTruck(state, primaryTruckId(state))?.id ?? routesOf(state)[0]?.id)
       if (!route) fail('That route does not exist.', 404)
       const start = str(p.startTime, 'Start time', { max: 8 })
       if (!time12.test(start)) fail('Start time is not valid.')
-      return out({ routeId: route.id, name: str(p.name, 'Route name', { min: 3, max: 80 }), shortName: str(p.shortName, 'Short name', { max: 40 }), startTime: start })
+      return out({ routeId: route.id, name: str(p.name, 'Route name', { min: 3, max: 80 }), shortName: str(p.shortName ?? '', 'Short name', { min: 0, max: 40 }), startTime: start })
     }
     case 'route/updateStop': {
       const route = routeOfStop(state, p.id)
@@ -543,25 +556,27 @@ export function prepareAction(state, user, action) {
       if (isCollectionStop(stop)) {
         patch.purok = oneOf(patchIn.purok, barangay.puroks, 'Purok')
         patch.households = int(patchIn.households, 'Households', 1, 500)
-        checkPurokFree(state, patch.purok, route.id)
       }
-      return out({ id: p.id, patch })
+      // Moving the pin (pickup point or depot). Optional: name-only edits keep it.
+      if (patchIn.coords !== undefined) patch.coords = coordinates(patchIn.coords)
+      // Moving the start depot may move the end depot with it.
+      const endDepot = route.stops.at(-1)
+      const alsoId = patch.coords && p.moveEndDepot && route.stops[0].id === stop.id && endDepot.id !== stop.id ? endDepot.id : null
+      return out({ id: p.id, patch, ...(alsoId ? { alsoId } : {}) })
     }
     case 'route/addStop': {
-      const coords = p.coords
-      if (!Array.isArray(coords) || coords.length !== 2 || !coords.every(Number.isFinite)) fail('Pick the stop location on the map.')
-      if (Math.abs(coords[0]) > 90 || Math.abs(coords[1]) > 180) fail('That location is not valid.')
+      const coords = coordinates(p.coords)
       // The stop goes after another stop, which also says which route it is on.
       const route = routeOfStop(state, p.afterId)
       if (!route) fail('Choose where the stop goes in the route.')
+      // A purok may be served by more than one route (the screen shows a reminder).
       const purok = oneOf(p.purok, barangay.puroks, 'Purok')
-      checkPurokFree(state, purok, route.id)
       return out({
         routeId: route.id,
         name: str(p.name, 'Stop name', { min: 3, max: 80 }),
         purok,
         households: int(p.households, 'Households', 1, 500),
-        coords: [Number(coords[0].toFixed(6)), Number(coords[1].toFixed(6))],
+        coords,
         afterId: p.afterId,
       })
     }
@@ -569,22 +584,15 @@ export function prepareAction(state, user, action) {
     case 'route/moveStop':
       if (!routeOfStop(state, p.id)) fail('That stop does not exist.', 404)
       return out(action.type === 'route/moveStop' ? { id: p.id, dir: p.dir === -1 ? -1 : 1 } : { id: p.id })
-    case 'schedule/update': {
-      // Regular collection is only on the official days; only their time can change.
-      if (!isCollectionDay(p.day)) fail(`Regular collection is only on ${scheduleLabel}.`)
-      const window = str(p.patch?.window, 'Time window', { max: 25 })
-      const [a, b] = window.split(' - ')
-      if (!time12.test(a ?? '') || !time12.test(b ?? '')) fail('Time window is not valid.')
-      return out({ day: p.day, patch: { wasteType: COLLECTION, window } })
-    }
-
     // ---------- Collection runs (each truck has its own) ----------
     case 'run/start': {
       const truck = truckFor(p.truckId)
       const route = routeOfTruck(state, truck.id)
       const today = todayISO()
       // Drivers start trips only on their route's collection days (its own
-      // schedules; a route without schedules: the barangay-wide days).
+      // active schedules; a route without one has no collection days).
+      if (user.role === 'driver' && route && hasNoSchedule(route))
+        fail(`${route.name} has no collection schedule yet. The office adds one in Routes & Schedules.`, 409)
       if (user.role === 'driver' && route && !isRouteCollectionDate(state, route, today))
         fail(`No collection today. ${route.name} collects on ${routeDaysLabel(route)}.`, 409)
       if (user.role === 'driver' && exceptionOn(today, state.scheduleExceptions))
@@ -748,12 +756,13 @@ export function prepareAction(state, user, action) {
     case 'feedback/submit': {
       const resident = state.residents.find((r) => r.id === user.refId)
       if (!resident) fail('Your account was not found.', 404)
-      // Answers are always for TODAY, and only on an official collection day.
-      // Their route's collection days (chosen route; not chosen yet: the
-      // route serving their purok; no route at all: the barangay-wide days).
+      // Answers are always for TODAY, and only on a collection day of their
+      // route (chosen route; not chosen yet: the route serving their purok).
+      // No route, or a route without a schedule: no pickup days.
       const residentRoute = routeOfResident(state, resident) ?? routeOfTruck(state, truckForResident(state, resident)?.id)
-      const collects = residentRoute ? isRouteCollectionDate(state, residentRoute, todayISO()) : isCollectionDay(todayName())
-      if (!collects) fail(`There is no garbage pickup today (pickup days: ${residentRoute ? routeDaysLabel(residentRoute) : scheduleLabel}).`, 409)
+      if (!residentRoute) fail('There is no garbage pickup today: choose your collection route first.', 409)
+      if (hasNoSchedule(residentRoute)) fail(`There is no garbage pickup today: ${residentRoute.name} has no pickup days yet.`, 409)
+      if (!isRouteCollectionDate(state, residentRoute, todayISO())) fail(`There is no garbage pickup today (pickup days: ${routeDaysLabel(residentRoute)}).`, 409)
       if (exceptionOn(todayISO(), state.scheduleExceptions)) fail('There is no garbage pickup today (collection suspended).', 409)
       if (phHolidayOn(todayISO())) fail(`There is no garbage pickup today (${phHolidayOn(todayISO()).name}).`, 409)
       const yesNo = (v, label) => {
@@ -838,6 +847,17 @@ export function prepareAction(state, user, action) {
       if (!resident) fail('That resident does not exist.', 404)
       return out({ residentId: resident.id, routeId: chosenRoute(state, p.routeId) })
     }
+    case 'resident/setPassword': {
+      // The office sets a new password for a resident who forgot theirs (no
+      // email reset yet). Only the account changes: the password never goes
+      // into the saved data, and the resident's other sessions end.
+      const resident = state.residents.find((r) => r.id === p.residentId)
+      if (!resident) fail('That resident does not exist.', 404)
+      const problem = passwordProblem(p.password)
+      if (problem) fail(problem)
+      effects.push({ type: 'setResidentPassword', residentId: resident.id, password: p.password })
+      return out({ residentId: resident.id })
+    }
     case 'resident/update': {
       if (p.id !== user.refId) fail('You can only edit your own profile.', 403)
       const patchIn = p.patch ?? {}
@@ -910,6 +930,8 @@ export function prepareAction(state, user, action) {
       if ('autoProximityAlerts' in p) patch.autoProximityAlerts = Boolean(p.autoProximityAlerts)
       if ('autoScheduleReminders' in p) patch.autoScheduleReminders = Boolean(p.autoScheduleReminders)
       if ('autoPickupCheck' in p) patch.autoPickupCheck = Boolean(p.autoPickupCheck)
+      // Where maps open (Settings → General → Map Centre). Empty (null) until verified coordinates are entered.
+      if ('mapCenter' in p) patch.mapCenter = p.mapCenter === null || p.mapCenter === '' ? null : coordinates(p.mapCenter)
       // Optional; empty means "not set" and the Driver app says so.
       if ('officePhone' in p) {
         const raw = typeof p.officePhone === 'string' ? p.officePhone.trim() : ''

@@ -96,16 +96,13 @@ export default function MyRoutePage() {
       {/* 2. Map */}
       <section className="m-card m-card--flush">
         <div className="m-row m-row--between drv-map-head">
-          <strong>{route.shortName}</strong>
+          <strong>{route.shortName || route.name}</strong>
           <StatusBadge tone="amber">Simulated GPS · {plainTruckState[state.status]}</StatusBadge>
         </div>
-        {r.error ? (
-          <p className="ct-empty">{r.error}</p>
-        ) : (
-          <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
-            <TrackingMap className="m-map" route={route} state={state} progress={progress} truckLabel={truck.id} />
-          </ErrorBoundary>
-        )}
+        {/* The map always shows; without a route it opens on the saved map centre with the reason on top. */}
+        <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
+          <TrackingMap className="m-map" route={route} state={state} progress={progress} truckLabel={truck.id} notice={r.error} mapCenter={r.data.settings?.mapCenter} />
+        </ErrorBoundary>
       </section>
 
       {/* 3. Stops in order (queue) */}
@@ -117,7 +114,7 @@ export default function MyRoutePage() {
       {!r.collectionToday && !runActive && (
         <div className="ct-alert" role="status">
           <Info size={16} />
-          <span>No collection today. Your route collects on {r.daysLabel}. Your stops are shown for reference.</span>
+          <span>{r.noSchedule ? 'Your route has no collection schedule yet.' : `No collection today. Your route collects on ${r.daysLabel}.`} Your stops are shown for reference.</span>
         </div>
       )}
 

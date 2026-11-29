@@ -85,11 +85,17 @@ test("the office's screens act on the truck they view", () => {
 test("drivers start trips on their route's own days; the schedule slot is picked for them", async () => {
   const adm = await login('admin', 'admin@cleantrack.gov', 'SuperAdmin#2025')
   const drv = await login('driver', 'driver.ortiz@cleantrack.ph', 'driver123')
+  // A route with no active schedule has no collection days (no fallback).
+  await ok(act(adm, 'route/deleteSchedule', { id: 'SCH-DEMO' }), 'remove the sample schedule')
+  mock.timers.setTime(WED_0900)
+  const noSchedule = await act(drv, 'run/start', {})
+  assert.equal(noSchedule.status, 409)
+  assert.match(noSchedule.json.error, /has no collection schedule yet/)
   // RT-01 (TRK-01) gets its own schedules: Tuesday early morning and evening.
   await ok(act(adm, 'route/addSchedule', { routeId: 'RT-01', label: 'Early Morning', days: ['Tuesday'], startTime: '04:00 AM' }), 'early')
   await ok(act(adm, 'route/addSchedule', { routeId: 'RT-01', label: 'Evening', days: ['Tuesday'], startTime: '08:00 PM' }), 'evening')
 
-  // Wednesday is a barangay-wide day, but no longer one of RT-01's days.
+  // Wednesday is not one of RT-01's days.
   mock.timers.setTime(WED_0900)
   const wed = await act(drv, 'run/start', {})
   assert.equal(wed.status, 409)

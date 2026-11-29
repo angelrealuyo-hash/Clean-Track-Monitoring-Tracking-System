@@ -75,17 +75,21 @@ test('setup: seven trucks; six routes, one per purok; a driver for each route tr
   let s = await state(adm)
   for (const stop of s.routes[0].stops.filter((x) => x.households > 0 && x.purok !== 'Purok 1')) await ok(act(adm, 'route/removeStop', { id: stop.id }), 'remove stop')
 
-  // One purok, one truck: Purok 1 is on RT-01 and cannot be added elsewhere.
+  // A purok may be on more than one route (the screen only shows a reminder).
   s = await ok(act(adm, 'route/add', { name: 'Route 2' }), 'add route')
   const rt2 = s.routes.find((r) => r.name === 'Route 2')
-  const taken = await act(adm, 'route/addStop', { afterId: rt2.stops[0].id, name: 'Corner A', purok: 'Purok 1', households: 10, coords: [14.601, 120.988] })
-  assert.equal(taken.status, 409)
-  assert.match(taken.json.error, /Purok 1 is already served by .*TRK-01/)
+  const shared = await act(adm, 'route/addStop', { afterId: rt2.stops[0].id, name: 'Corner A', purok: 'Purok 1', households: 10, coords: [14.601, 120.988] })
+  assert.equal(shared.status, 200, 'Purok 1 is on RT-01 and may be added to Route 2 too')
+  // Keep this test's setup one purok per route: that stop comes off again below,
+  // once Route 2 has its own stop (a route keeps at least one pickup point).
+  const corner = shared.json.data.routes.find((r) => r.id === rt2.id).stops.find((x) => x.name === 'Corner A')
   assert.equal((await act(adm, 'route/add', { name: 'route 2' })).status, 409, 'route names are unique')
 
   for (let n = 2; n <= 6; n++) {
     s = n === 2 ? s : await ok(act(adm, 'route/add', { name: `Route ${n}`, startTime: '06:30 AM' }), `add Route ${n}`)
     const route = s.routes.find((r) => r.name === `Route ${n}`)
+    // A route needs its own schedule to have collection days (no fallback schedule).
+    await ok(act(adm, 'route/addSchedule', { routeId: route.id, days: ['Monday', 'Wednesday', 'Friday'], startTime: '06:30 AM', endTime: '10:30 AM' }), `schedule ${n}`)
     await ok(act(adm, 'truck/assignRoute', { id: `TRK-0${n}`, routeId: route.id }), `assign route ${n}`)
     await ok(act(adm, 'route/addStop', { afterId: route.stops[0].id, name: `Stop ${n}`, purok: PUROKS[n - 1], households: 20, coords: [14.6 + n / 1000, 120.99] }), `stop ${n}`)
     await ok(
@@ -99,12 +103,12 @@ test('setup: seven trucks; six routes, one per purok; a driver for each route tr
     driverToken[`TRK-0${n}`] = await login('driver', `driver${n}@example.com`, 'driver123')
   }
   driverToken['TRK-01'] = await login('driver', 'driver.ortiz@cleantrack.ph', 'driver123')
+  await ok(act(adm, 'route/removeStop', { id: corner.id }), 'remove the shared Purok 1 stop from Route 2')
 
-  // Seventh truck: a route, but every purok is already served (one purok, one truck).
+  // Seventh truck: a route with no pickup points yet.
   s = await ok(act(adm, 'route/add', { name: 'Route 7' }), 'add Route 7')
   const rt7 = s.routes.find((r) => r.name === 'Route 7')
   await ok(act(adm, 'truck/assignRoute', { id: 'TRK-07', routeId: rt7.id }), 'assign route 7')
-  assert.equal((await act(adm, 'route/addStop', { afterId: rt7.stops[0].id, name: 'Corner Z', purok: 'Purok 6', households: 5, coords: [14.6, 120.99] })).status, 409)
   const noStops = await act(adm, 'run/start', { truckId: 'TRK-07' })
   assert.equal(noStops.status, 409)
   assert.match(noStops.json.error, /no pickup points/)

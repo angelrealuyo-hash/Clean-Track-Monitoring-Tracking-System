@@ -59,7 +59,8 @@ test('setup: two routes with their own trucks, schedules and residents', async (
   const rt2 = s.routes.find((r) => r.name === 'Test Route Two')
   await ok(act(adm, 'route/addStop', { afterId: rt2.stops[0].id, name: 'Corner B', purok: 'Purok 2', households: 10, coords: [14.601, 120.99] }), 'stop')
   await ok(act(adm, 'truck/assignRoute', { id: 'TRK-02', routeId: rt2.id }), 'assign')
-  // RT-01: Wednesday evening. Route Two: Wednesday before dawn.
+  // RT-01: Wednesday evening only (its sample schedule removed). Route Two: Wednesday before dawn.
+  await ok(act(adm, 'route/deleteSchedule', { id: 'SCH-DEMO' }), 'remove the sample schedule')
   await ok(act(adm, 'route/addSchedule', { routeId: 'RT-01', label: 'Evening', days: ['Wednesday'], startTime: '08:00 PM' }), 'evening')
   await ok(act(adm, 'route/addSchedule', { routeId: rt2.id, label: 'Early Morning', days: ['Wednesday'], startTime: '04:00 AM' }), 'early')
   const reg = async (name, phone, email, purok) => (await call('/auth/register', { body: { name, phone, email, street: 'Lot 1 Test St', purok, password: 'secret1' } })).json.token

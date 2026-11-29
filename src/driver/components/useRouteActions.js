@@ -11,7 +11,9 @@ export function useRouteActions(r) {
   // Why the route cannot start, in plain words (null = it can).
   let blocked = null
   if (!assigned) blocked = `You are not driving ${truck.id} today.`
+  else if (!r.route.id) blocked = `Truck ${truck.id} has no collection route yet. The office assigns one in Truck Management.`
   else if (r.todayException) blocked = `No collection today: ${r.todayException.reason}.`
+  else if (r.noSchedule) blocked = `${r.route.name} has no collection schedule yet. The office adds one in Routes & Schedules.`
   else if (!r.collectionToday) blocked = `No collection today. ${r.route.name} collects on ${r.daysLabel}.`
   else if (r.slots.length && !r.nextSlot && !runActive) blocked = "Every collection of your route today already has a trip."
   else if (truck.status === 'maintenance') blocked = `Truck ${truck.id} is being repaired. Please call the office.`

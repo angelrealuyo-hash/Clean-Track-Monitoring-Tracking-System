@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, BellRing, Crosshair, House, Info, Play, RefreshCw, TriangleAlert, Truck } from 'lucide-react'
+import { ArrowLeft, BellRing, Crosshair, Info, RefreshCw, TriangleAlert, Truck } from 'lucide-react'
 import TrackingMap from '../../components/map/TrackingMap.jsx'
 import MapLegend from '../../components/map/MapLegend.jsx'
 import ErrorBoundary from '../../components/ErrorBoundary.jsx'
@@ -56,31 +56,26 @@ export default function TrackTruckPage() {
       )}
 
       <section className="m-card m-card--flush">
-        {t.error ? (
-          <p className="ct-empty">{t.error}</p>
-        ) : (
-          <div className="res-map-wrap">
-            <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
-              <TrackingMap className="m-map m-map--tall" route={route} state={state} progress={progress} focusRequest={focus} truckLabel={truck.id} />
-            </ErrorBoundary>
+        <div className="res-map-wrap">
+          <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
+            <TrackingMap className="m-map m-map--tall" route={route} state={state} progress={progress} focusRequest={focus} truckLabel={truck.id} notice={t.error} mapCenter={data.settings?.mapCenter} />
+          </ErrorBoundary>
+          {/* Finding the truck needs a truck on a route. */}
+          {!t.error && (
             <button type="button" className="ct-btn ct-btn--secondary res-map-btn" onClick={() => setFocus({ type: 'truck', id: Date.now() })}>
               <Crosshair size={14} /> Find truck
             </button>
-          </div>
-        )}
+          )}
+        </div>
         <div className="res-card-head">
           <MapLegend plain />
         </div>
       </section>
 
+      {/* Residents only watch: the driver starts the route (the server refuses it from residents). */}
       {state.status === 'idle' && (
-        <section className="m-card res-demo">
-          <p className="m-muted">
-            The truck has not left yet. (Normally the driver starts it.)
-          </p>
-          <button type="button" className="ct-btn ct-btn--soft ct-btn--block" onClick={t.start}>
-            <Play size={15} /> Demo: start the truck
-          </button>
+        <section className="m-card res-demo" role="status">
+          <p className="m-muted">The truck has not left yet. It appears here when the driver starts the route.</p>
         </section>
       )}
 
@@ -97,7 +92,7 @@ export default function TrackTruckPage() {
         </div>
         <div className="m-box res-gap m-row m-row--between">
           <span>{driver?.name ?? 'No driver yet'}</span>
-          <strong>{route.shortName}</strong>
+          <strong>{route.shortName || route.name}</strong>
         </div>
         <div className="m-box-grid res-gap">
           <div className="m-box">
@@ -134,10 +129,6 @@ export default function TrackTruckPage() {
           <TriangleAlert size={15} color="var(--ct-red-600)" /> Truck is late? Tell us
         </Link>
       </section>
-
-      <Link to="/resident" className="ct-btn ct-btn--primary ct-btn--block">
-        <House size={16} /> Back to Home
-      </Link>
     </div>
   )
 }

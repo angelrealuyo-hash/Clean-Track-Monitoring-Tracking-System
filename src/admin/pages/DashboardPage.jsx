@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { dayOfDate, exceptionOn } from '../../data/schedule.js'
-import { collectionsOn, routeDaysLabel } from '../../store/fleet.js'
+import { collectionsOn, hasNoSchedule, routeDaysLabel } from '../../store/fleet.js'
 import { useFleetTracking } from '../../tracking/useFleetTracking.js'
 import { daysAgoISO, todayISO } from '../../utils/format.js'
 import {
@@ -141,9 +141,6 @@ export default function DashboardPage() {
             <h2>Fleet Today</h2>
             <p>Each route's dedicated truck, its collections today and its simulated progress.</p>
           </div>
-          <Link to="/admin/live-tracking" className="ct-btn ct-btn--soft">
-            <MapPin size={15} /> All on the map
-          </Link>
         </div>
         <div className="ct-table-wrap">
           <table className="ct-table">
@@ -201,19 +198,17 @@ export default function DashboardPage() {
             <StatusBadge tone="amber">SIMULATED GPS — DEMO MODE</StatusBadge>
           </div>
           <div className="ct-card__body">
-            {error ? (
-              <p className="ct-empty">{error}</p>
-            ) : (
-              <ErrorBoundary fallback={<p className="ct-empty">The map could not be displayed.</p>}>
-                <TrackingMap
-                  className="dashboard__map"
-                  route={route}
-                  state={state}
-                  progress={progress}
-                  truckLabel={truck.id}
-                />
-              </ErrorBoundary>
-            )}
+            <ErrorBoundary fallback={<p className="ct-empty">The map could not be displayed.</p>}>
+              <TrackingMap
+                className="dashboard__map"
+                route={route}
+                state={state}
+                progress={progress}
+                truckLabel={truck.id}
+                notice={error}
+                mapCenter={data.settings?.mapCenter}
+              />
+            </ErrorBoundary>
             <div className="dashboard__map-foot">
               <MapLegend />
               {state.status === 'idle' && (
@@ -288,7 +283,9 @@ export default function DashboardPage() {
                   ? 'Garbage collection day'
                   : todays.length
                     ? 'No collection (suspended)'
-                    : `No collection (${routeDaysLabel(route)} only)`}
+                    : hasNoSchedule(route)
+                      ? 'No collection schedule yet'
+                      : `No collection (${routeDaysLabel(route)} only)`}
               </dd>
               <dt>Time window</dt>
               <dd>{todays.length && !suspended ? todays.map((c) => (c.label ? `${c.label}: ${c.window}` : c.window)).join(' · ') : '—'}</dd>

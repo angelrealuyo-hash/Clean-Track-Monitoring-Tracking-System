@@ -103,7 +103,7 @@ export default function NotificationsPage() {
         <div className="m-grow">
           <p className="m-eyebrow">Truck right now (demo)</p>
           <strong>
-            {data.truck.id} · {data.route.shortName}
+            {data.truck.id} · {data.route.shortName || data.route.name}
           </strong>
         </div>
         <StatusBadge tone={STATUS_TONES[state.status]}>{STATUS_LABELS[state.status]}</StatusBadge>

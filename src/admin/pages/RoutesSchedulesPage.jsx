@@ -1,13 +1,12 @@
 import { useState } from 'react'
 import ScheduleExceptionsCard from '../components/routes/ScheduleExceptionsCard.jsx'
 import { Link } from 'react-router-dom'
-import { ArrowDown, ArrowUp, CalendarDays, ChevronDown, ChevronUp, List, Clock, MapPin, MapPinPlus, Package, Pencil, Route as RouteIcon, Trash2, Truck, TriangleAlert } from 'lucide-react'
+import { ArrowDown, ArrowUp, CalendarDays, ChevronDown, ChevronUp, Clock, MapPin, MapPinPlus, Package, Pencil, Route as RouteIcon, Trash2, Truck, TriangleAlert } from 'lucide-react'
 import PageHeader from '../components/PageHeader.jsx'
 import StatCard from '../components/StatCard.jsx'
 import DetailPanel, { DetailSection } from '../components/DetailPanel.jsx'
 import EditRouteModal from '../components/routes/EditRouteModal.jsx'
 import EditStopModal from '../components/routes/EditStopModal.jsx'
-import EditScheduleModal from '../components/routes/EditScheduleModal.jsx'
 import AddStopModal from '../components/routes/AddStopModal.jsx'
 import AddRouteModal from '../components/routes/AddRouteModal.jsx'
 import RouteSchedulesCard from '../components/routes/RouteSchedulesCard.jsx'
@@ -20,8 +19,7 @@ import { useToast } from '../../components/toast/toastContext.js'
 import { STATUS_LABELS, STATUS_TONES, isCollectionStop } from '../../services/trackingSimulation.js'
 import { barangay } from '../../data/barangay.js'
 import { todayName } from '../../utils/format.js'
-import { isCollectionDay } from '../../data/schedule.js'
-import { residentsOfRoute, routeById, routeDays, routeDaysLabel, truckOfRoute, usesOwnSchedules } from '../../store/fleet.js'
+import { purokTakenBy, residentsOfRoute, routeById, routeDays, routeDaysLabel, truckOfRoute } from '../../store/fleet.js'
 import '../components/AdminPage.css'
 import './RoutesSchedulesPage.css'
 
@@ -33,9 +31,9 @@ export default function RoutesSchedulesPage() {
   const { data, dispatch, setViewingTruck } = useData()
   const tracking = useTracking()
   const toast = useToast()
-  const [modal, setModal] = useState(null) // { type: 'route' } | { type: 'stop', stop, number } | { type: 'day', entry } | { type: 'addRoute' } | { type: 'deleteRoute' }
+  const [modal, setModal] = useState(null) // { type: 'route' } | { type: 'stop', stop, number } | { type: 'addRoute' } | { type: 'deleteRoute' }
 
-  const { drivers, weeklySchedule } = data
+  const { drivers } = data
   // The route shown: chosen here, else the viewing truck's route.
   const [routeId, setRouteId] = useState(data.route?.id ?? data.routes?.[0]?.id)
   const route = routeById(data, routeId) ?? data.route
@@ -59,16 +57,40 @@ export default function RoutesSchedulesPage() {
   const simRunning = sim.status === 'running' || sim.status === 'paused'
   const today = todayName()
   const close = () => setModal(null)
+  // Truck for this route (picked here or in Truck Management; the server
+  // checks the rules: one truck per route, not while its route is running).
+  const [assigning, setAssigning] = useState(false)
+  async function assignTruck(newId) {
+    const current = truck?.id ?? ''
+    if (newId === current || assigning) return
+    setAssigning(true)
+    try {
+      if (current) {
+        const off = await dispatch({ type: 'truck/assignRoute', payload: { id: current, routeId: null } })
+        if (!off.ok) return
+      }
+      if (newId) {
+        const on = await dispatch({ type: 'truck/assignRoute', payload: { id: newId, routeId: route.id } })
+        if (!on.ok) return
+      }
+      toast(newId ? `${newId} now serves ${route.name}` : `${route.name} has no truck now`)
+    } finally {
+      setAssigning(false)
+    }
+  }
+  const hasRoutes = (data.routes ?? []).length > 0
+  // Map start point for the location pickers (Settings → General → Map Centre; not set = none guessed).
+  const mapCenter = data.settings?.mapCenter ?? null
+  // Another route with pickup points in this purok (a reminder only, never a block).
+  const purokSharedWith = (purok) => purokTakenBy(data, purok, route.id)
 
-  // Show the first few stops and only the collection days at first;
-  // "Show All" lists every stop and every day of the week.
+  // Show the first few stops and only the collection days at first; each
+  // card's own "Show All" lists every stop or every day of the week.
   const [showAll, setShowAll] = useState({ stops: false, days: false })
   const shownStops = showAll.stops ? route.stops : route.stops.slice(0, STOPS_PREVIEW)
-  const shownDays = showAll.days ? weeklySchedule : weeklySchedule.filter((d) => isCollectionDay(d.day))
-  const canExpand = { stops: route.stops.length > STOPS_PREVIEW, days: shownDays.length < weeklySchedule.length || showAll.days }
-  const everythingShown = (!canExpand.stops || showAll.stops) && (!canExpand.days || showAll.days)
-  const toggleAll = () => setShowAll(everythingShown ? { stops: false, days: false } : { stops: true, days: true })
+  const canExpand = { stops: route.stops.length > STOPS_PREVIEW }
   const flip = (key) => setShowAll((v) => ({ ...v, [key]: !v[key] }))
+
 
   return (
     <div className="admin-page">
@@ -78,9 +100,10 @@ export default function RoutesSchedulesPage() {
         subtitle="Collection routes, their stops, schedules and dedicated trucks"
         actions={
           <>
+            {hasRoutes && (
             <label className="routes-picker">
               <span>Route</span>
-              <select className="ct-input" aria-label="Route" value={route.id} onChange={(e) => pickRoute(e.target.value)}>
+              <select className="ct-input" aria-label="Route" value={route.id ?? ''} onChange={(e) => pickRoute(e.target.value)}>
                 {(data.routes ?? []).map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
@@ -88,19 +111,33 @@ export default function RoutesSchedulesPage() {
                 ))}
               </select>
             </label>
-            <button type="button" className="ct-btn ct-btn--secondary" onClick={() => setModal({ type: 'addRoute' })}>
+            )}
+            <button type="button" className={`ct-btn ${hasRoutes ? 'ct-btn--secondary' : 'ct-btn--primary'}`} onClick={() => setModal({ type: 'addRoute' })}>
               <RouteIcon size={16} /> Add Route
-            </button>
-            <button type="button" className="ct-btn ct-btn--secondary" onClick={toggleAll} aria-pressed={everythingShown}>
-              <List size={16} /> {everythingShown ? 'Show Less' : 'Show All'}
-            </button>
-            <button type="button" className="ct-btn ct-btn--primary" onClick={() => setModal({ type: 'route' })}>
-              <Pencil size={16} /> Edit Route
             </button>
           </>
         }
       />
 
+      {!hasRoutes ? (
+        <div className="routes-main">
+          <article className="ct-card">
+            <div className="ct-empty-state">
+              <RouteIcon size={28} />
+              <h2>No collection routes yet</h2>
+              <p>
+                Add the first route: give it a name and place its depot (where the truck starts and ends) on the map or by typing the
+                latitude and longitude. Then add its pickup points, its schedules and its truck.
+              </p>
+              <button type="button" className="ct-btn ct-btn--primary" onClick={() => setModal({ type: 'addRoute' })}>
+                <RouteIcon size={16} /> Add Route
+              </button>
+            </div>
+          </article>
+          <ScheduleExceptionsCard />
+        </div>
+      ) : (
+      <>
       <section className="ct-stats" aria-label="Route summary">
         <StatCard label="Collection Stops" icon={MapPin} value={collectionStops.length} unit="stops">
           <span>Covering {puroks.join(', ')}</span>
@@ -227,68 +264,6 @@ export default function RoutesSchedulesPage() {
 
           <RouteSchedulesCard route={route} />
 
-          <article className="ct-card">
-            <div className="ct-card__header">
-              <div>
-                <h2>Barangay Default Schedule</h2>
-                <p>
-                  Used by routes with no schedules of their own{usesOwnSchedules(route) ? ' (not this route)' : ''}: Monday, Wednesday and Friday.
-                  You can change their pickup times.
-                </p>
-              </div>
-            </div>
-            <div className="ct-card__body">
-              <div className="ct-table-wrap">
-                <table className="ct-table">
-                  <thead>
-                    <tr>
-                      <th>Day</th>
-                      <th>Collection</th>
-                      <th>Time Window</th>
-                      <th className="is-right">Edit</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {shownDays.map((entry) => (
-                      <tr key={entry.day} className={entry.day === today ? 'is-selected' : ''}>
-                        <td>
-                          <strong>{entry.day}</strong>
-                          {entry.day === today && <small>Today</small>}
-                        </td>
-                        <td>{isCollectionDay(entry.day) ? <StatusBadge tone="green">Collection day</StatusBadge> : <span className="ct-tag">No collection</span>}</td>
-                        <td>{entry.window}</td>
-                        <td>
-                          <div className="ct-table__actions">
-                            {isCollectionDay(entry.day) ? (
-                              <button
-                                type="button"
-                                className="ct-icon-btn"
-                                aria-label={`Edit ${entry.day}`}
-                                onClick={() => setModal({ type: 'day', entry })}
-                              >
-                                <Pencil size={16} />
-                              </button>
-                            ) : (
-                              <small>Not a collection day</small>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            <ShowAllFoot
-              shown={shownDays.length}
-              total={weeklySchedule.length}
-              noun="days"
-              note={showAll.days ? null : 'Collection days only'}
-              expanded={showAll.days}
-              canExpand={canExpand.days}
-              onToggle={() => flip('days')}
-            />
-          </article>
 
           <ScheduleExceptionsCard />
         </div>
@@ -337,6 +312,23 @@ export default function RoutesSchedulesPage() {
           </DetailSection>
 
           <DetailSection icon={Truck} title="Assigned Fleet">
+            <label className="ct-field routes-truck" htmlFor="rt-truck">
+              <span className="ct-label">Truck for this route</span>
+              <select id="rt-truck" className="ct-input" value={truck?.id ?? ''} onChange={(e) => assignTruck(e.target.value)} disabled={assigning}>
+                <option value="">No truck</option>
+                {(data.trucks ?? []).map((t) => {
+                  const other = t.routeId && t.routeId !== route.id ? routeById(data, t.routeId) : null
+                  return (
+                    <option key={t.id} value={t.id} disabled={Boolean(other)}>
+                      {t.id} · {t.plateNumber}
+                      {other ? ` (on ${other.name})` : ''}
+                      {t.status !== 'active' ? ` · ${t.status}` : ''}
+                    </option>
+                  )
+                })}
+              </select>
+              <span className="ct-field__hint">One truck per route. A truck already on another route is shown but cannot be picked.</span>
+            </label>
             <dl className="ct-kv">
               <dt>Vehicle</dt>
               <dd>{truck ? `${truck.id} · ${truck.plateNumber}` : 'No truck yet'}</dd>
@@ -346,7 +338,7 @@ export default function RoutesSchedulesPage() {
               <dd>{residentCount} chose this route</dd>
             </dl>
             <p>
-              <Link to="/admin/truck">{truck ? 'Change truck or driver →' : 'Assign a truck in Truck Management →'}</Link>
+              <Link to="/admin/truck">{truck ? 'Change the driver in Truck Management →' : 'Truck details in Truck Management →'}</Link>
             </p>
             {!truck && residentCount === 0 && (
               <button type="button" className="ct-btn ct-btn--danger" onClick={() => setModal({ type: 'deleteRoute' })}>
@@ -374,6 +366,8 @@ export default function RoutesSchedulesPage() {
           )}
         </DetailPanel>
       </div>
+      </>
+      )}
 
       {modal?.type === 'route' && (
         <EditRouteModal
@@ -393,11 +387,14 @@ export default function RoutesSchedulesPage() {
         <EditStopModal
           stop={modal.stop}
           number={modal.number}
+          route={route}
           puroks={barangay.puroks}
+          mapCenter={mapCenter}
+          purokSharedWith={purokSharedWith}
           simRunning={simRunning}
           onClose={close}
-          onSave={(patch) => {
-            dispatch({ type: 'route/updateStop', payload: { id: modal.stop.id, patch } }).then((res) => {
+          onSave={(patch, { moveEndDepot } = {}) => {
+            dispatch({ type: 'route/updateStop', payload: { id: modal.stop.id, patch, moveEndDepot } }).then((res) => {
               if (!res.ok) return
               toast(`Stop ${modal.number} saved`)
               close()
@@ -409,6 +406,8 @@ export default function RoutesSchedulesPage() {
         <AddStopModal
           route={route}
           puroks={barangay.puroks}
+          mapCenter={mapCenter}
+          purokSharedWith={purokSharedWith}
           onClose={close}
           onSave={(stop) => {
             dispatch({ type: 'route/addStop', payload: stop }).then((res) => {
@@ -437,22 +436,10 @@ export default function RoutesSchedulesPage() {
           {simRunning && <div className="ct-alert ct-alert--warning">This restarts the running demo truck from the depot.</div>}
         </ConfirmModal>
       )}
-      {modal?.type === 'day' && (
-        <EditScheduleModal
-          entry={modal.entry}
-          onClose={close}
-          onSave={(patch) => {
-            dispatch({ type: 'schedule/update', payload: { day: modal.entry.day, patch } }).then((res) => {
-              if (!res.ok) return
-              toast(`${modal.entry.day} schedule saved`)
-              close()
-            })
-          }}
-        />
-      )}
       {modal?.type === 'addRoute' && (
         <AddRouteModal
           routes={data.routes ?? []}
+          mapCenter={mapCenter}
           onClose={close}
           onSave={(form) => {
             dispatch({ type: 'route/add', payload: form }).then((res) => {

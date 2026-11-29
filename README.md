@@ -11,7 +11,7 @@ truck, driver and collection schedule (see "Barangay Hagonoy collection model" b
 
 Residents put **tied garbage bags** out at pickup points; no bins or scanning are required.
 
-> **Demo data.** Stop names ("Demo Stop 1"…), puroks, the weekly schedule, hotline numbers, people and map
+> **Demo data.** Stop names ("Demo Stop 1"…), puroks, the sample route schedule, hotline numbers, people and map
 > coordinates are placeholders until verified with Barangay Hagonoy. See `src/data/`.
 
 ## Barangay Hagonoy collection model
@@ -48,8 +48,8 @@ its pickup points and its collection schedules (days, start time, optional end t
 route they chose; the office can assign or change it. The top bar's **Viewing** picker chooses which truck Live
 Tracking, Collection Monitoring, Routes & Schedules and Collector's Management show.
 
-**How it works:** each route's own schedules decide its collection days; a route with no schedules yet follows the
-barangay-wide default (Monday, Wednesday and Friday). Drivers start trips on their route's days (the next collection
+**How it works:** each route's own active schedules decide its collection days and times; a route without an active
+schedule has **no collection days** (there is no barangay-wide fallback schedule). Drivers start trips on their route's days (the next collection
 of the day is picked for them; several trips a day, one per schedule). Residents choose their route in Profile; their
 pickup days, calendar, truck tracking and route messages follow it (not chosen yet: the truck serving their purok).
 Pickup reminders go out from 12 hours before a route's first collection (a collection before 5:00 AM is announced the
@@ -87,34 +87,86 @@ npm run test:e2e                  # full workflow in a real browser (temporary d
 npm run lint
 ```
 
-### Demo accounts
+### Demo accounts (development only)
 
-| App | Sign in | Password |
-|---|---|---|
-| Admin | admin@cleantrack.gov | SuperAdmin#2025 (or **Auto Fill**) |
-| Resident | maria.santos@email.com or 0917 555 0192 | resident123 (or **Try the demo**) |
-| Driver | driver.ortiz@cleantrack.ph | driver123 (or **Try the demo**) |
+A **new, empty development database** gets three demo accounts: Admin `admin@cleantrack.gov`, Resident
+`maria.santos@email.com` / `0917 555 0192`, Driver `driver.ortiz@cleantrack.ph`. Their passwords are kept on the
+server only (`server/demoAccounts.js`) and are **not** in the website's code. Change them (Settings → My Account /
+Profile → Change Password) before any real use.
 
-Change these passwords (Settings → My Account / Profile → Change Password) before any real use.
+The **Demo Sign-In** / **Try the demo** buttons appear only in `npm run dev` **and** only when the server is started
+with `CLEANTRACK_DEMO_LOGIN=true`. They never appear in a production build, and the server refuses demo sign-in when
+`NODE_ENV=production`.
+
+A **new production database** gets no demo accounts: only an Admin account from `CLEANTRACK_ADMIN_PASSWORD` (and
+`CLEANTRACK_ADMIN_EMAIL`, default `admin@cleantrack.gov`). An existing database keeps its accounts and passwords.
+
+### Security settings
+
+- **`CLEANTRACK_SECRET`** signs sign-in tokens. **Required in production** (`npm start` stops with a message if it
+  is missing, shorter than 32 characters or a placeholder; the value is never printed). Use a long random value, set
+  it only in the server environment (`.env`, Codespaces secrets or the host's settings), never commit it and never
+  put it in a `VITE_*` variable. In development, without it the server uses a secret stored in the database (with a
+  warning). **Setting or changing it signs everyone out once** (existing tokens stop working).
+- **Failed sign-ins** (kept in server memory, cleared when the server restarts): after 5 wrong passwords for one
+  account within 15 minutes that account waits 1 minute, then 2, 4, 8, up to 15 minutes for each further failure;
+  after 20 failures from one network address within 15 minutes that address waits 15 minutes. Waits are temporary,
+  the message is the same whether or not the account exists, and a successful sign-in clears the account's count.
+  Changing a password has the same limit for wrong current passwords.
+- **`CLEANTRACK_TRUST_PROXY`**: set (e.g. `1`) only when `npm start` runs behind a reverse proxy, so each visitor's
+  own address is limited instead of the proxy's. People sharing one address (e.g. one barangay Wi-Fi) share the
+  per-address limit.
+- **Changing a password** (6-128 characters, not only spaces, different from the current one) signs that account out
+  on its other devices; the device that changed it stays signed in.
 
 ## Configuration (optional)
 
-Copy `.env.example` to `.env`. Nothing is required for the demo.
+Copy `.env.example` to `.env`. Nothing is required for development; production needs `CLEANTRACK_SECRET` (and
+`CLEANTRACK_ADMIN_PASSWORD` for a new database).
 
 | Variable | Purpose |
 |---|---|
 | `PORT` | Port for `npm start` (default 3000) |
 | `DB_PATH` | SQLite file (default `server/data/cleantrack.db`) |
-| `CLEANTRACK_SECRET` | Secret for sign-in tokens (otherwise generated and stored in the database) |
+| `CLEANTRACK_SECRET` | Secret for sign-in tokens. Required in production (32+ random characters); see Security settings |
+| `CLEANTRACK_ADMIN_PASSWORD`, `CLEANTRACK_ADMIN_EMAIL` | Admin account for a new, empty production database (password 12+ characters) |
+| `CLEANTRACK_DEMO_RESET` | `true` allows Demo Reset, on a demo copy only (`npm run dev:demo` sets it; never in production) |
+| `CLEANTRACK_DEMO_LOGIN` | `true` shows demo sign-in buttons in `npm run dev` only (never in production) |
+| `CLEANTRACK_TRUST_PROXY` | Trust the reverse proxy's client address (production behind a proxy only) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email sending. **Without `SMTP_HOST` and `MAIL_FROM`, emails are logged as "not configured" and are not sent.** |
 | `CLEANTRACK_TICK_MS` | How often automatic notifications run (default 15000 ms) |
+
+## Demo Reset (testing again and again)
+
+Demo Reset works on a **separate demo copy** of the database, never on the main one:
+
+```bash
+npm run demo:setup     # copy the main database into server/data/demo/ (main file only read; activity cleared)
+npm run dev:demo       # run the app on the demo copy, Demo Reset switched on, email off
+```
+
+Settings → **5. Demo Data** → **Reset Demo Data** asks twice (the second time you type `RESET DEMO DATA`).
+It puts the demo copy back to the demo starting point: the **route setup** (routes, pickup points, depots, schedules,
+and which route each truck and resident has) and the **activity** (collection runs and records, resident reports and
+pick-up check answers, driver problem reports, notifications, broadcasts, the email log and the simulated GPS
+history); every truck returns to the depot. **Kept**: accounts and passwords, truck, driver, crew and resident
+records, suspended dates and settings (e.g. the Hagonoy map centre). Configure the Hagonoy routes first (in the main
+database or the demo copy), then save that as the starting point.
+`npm run demo:setup -- --save-baseline` makes the demo copy's current data the new starting point
+(`--replace` makes a fresh copy, `--keep-activity` keeps the main database's activity in it).
+
+The server checks on every request and refuses unless **all** of these hold: not production (`NODE_ENV`),
+`CLEANTRACK_DEMO_RESET=true`, no Supabase/PostgreSQL setting in the environment (`SUPABASE_URL`,
+`SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, ...), the database file is marked as a demo copy and is not
+`server/data/cleantrack.db`, and the demo starting point is present and valid. It also needs a signed-in admin, the
+typed confirmation, one reset at a time and 10 seconds between resets. With `npm run dev` / `npm start` Settings shows
+it as locked.
 
 ## How it works
 
 - **Server** (`server/`): Express API + SQLite. Tables are created by `server/migrations/001_init.sql`.
-  Demo data is added only to an empty database. **Demo Reset is locked**: the server refuses `POST /api/admin/reset`
-  (Settings shows it as locked), so no button or request can replace the real records. To start over, stop the
-  server and use a new database file (`DB_PATH`), keeping the old one as a backup.
+  Demo data is added only to an empty database. **Demo Reset** works only on a demo copy (see "Demo Reset" below);
+  on the main database it is locked and the server refuses `POST /api/admin/reset`.
 - **Time zone**: every "today", weekday and clock time (collection days, Start Route, reminders, Pick Up Check) is
   Philippine time (**Asia/Manila**, UTC+08:00), whatever time zone the server or phone uses (`src/utils/format.js`).
 - **Sign-in**: passwords hashed with scrypt; signed tokens that expire after 7 days; disabled accounts are refused.
@@ -145,9 +197,10 @@ Copy `.env.example` to `.env`. Nothing is required for the demo.
 
 ### Collection days
 
-Each route's collection days come from its own schedules (see above). A route without schedules follows the
-barangay-wide default: **Monday, Wednesday and Friday** (`src/data/schedule.js`); admins can change the pickup time of
-those days in Routes & Schedules (Barangay Default Schedule). On days a route does not collect its driver
+Each route's collection days come from its own active schedules (Routes & Schedules: add, edit, deactivate or
+delete; any days, start and end time). A route without an active schedule has no collection days or times. Only a
+brand-new, empty development database gets a sample route with a sample Monday/Wednesday/Friday schedule. On days a
+route does not collect its driver
 cannot start a regular route and residents get no pickup reminder or Pick Up Check; a stop the office records on
 another day is saved as a **special** run. Residents are not asked to sort waste by type.
 

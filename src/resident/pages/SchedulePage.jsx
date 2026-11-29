@@ -7,7 +7,7 @@ import { useData } from '../../store/dataContext.js'
 import { useResident } from '../../auth/useAccount.js'
 import { barangay } from '../../data/barangay.js'
 import { dayOfDate, exceptionLabel } from '../../data/schedule.js'
-import { collectionsOn, isRouteCollectionDate, routeDaysLabel } from '../../store/fleet.js'
+import { collectionsOn, hasNoSchedule, isRouteCollectionDate, routeDaysLabel } from '../../store/fleet.js'
 import { calendarLegend, dayStatus } from '../../data/calendarStatus.js'
 import { feedbackReasonLabel } from '../../data/collectionFeedback.js'
 import { holidayTypes, holidaysListedFor } from '../data/phHolidays.js'
@@ -80,7 +80,13 @@ export default function SchedulePage() {
       <div className="ct-alert">
         <CalendarDays size={15} />
         <span>
-          The garbage truck comes on <strong>{scheduleLabel}</strong> only. Put your tied garbage bags out before the pickup time.
+          {hasNoSchedule(data.route) ? (
+            'No pickup days are set for your route yet. The barangay office adds them.'
+          ) : (
+            <>
+              The garbage truck comes on <strong>{scheduleLabel}</strong> only. Put your tied garbage bags out before the pickup time.
+            </>
+          )}
         </span>
       </div>
 

@@ -100,8 +100,16 @@ export default function ProfilePage() {
         </div>
         {/* Shifts start with Start Route (Home) and end with END MY SHIFT (My Route). */}
         <p className="m-muted drv-gap">
-          Start your shift with <Link to="/driver">Start Route</Link>. When every stop is collected, end it in{' '}
-          <Link to="/driver/route">My Route</Link>.
+          {r.data.activeRunId ? (
+            <>
+              Your route is in progress. Mark each stop in <Link to="/driver/route">My Route</Link>; when every stop is collected, end your shift there.
+            </>
+          ) : (
+            <>
+              Start your shift with <Link to="/driver">Start Route</Link>. When every stop is collected, end it in{' '}
+              <Link to="/driver/route">My Route</Link>.
+            </>
+          )}
         </p>
       </section>
 

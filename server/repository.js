@@ -15,9 +15,23 @@ export function hasData(db) {
   return Boolean(db.prepare("SELECT value FROM meta WHERE key = 'seeded_at'").get())
 }
 
+// Settings-table key for the ID counters ({ RT, STP, SCH }: highest number issued).
+export const ID_COUNTERS_KEY = 'idCounters'
+
+/** What is saved right now: the data version and the ID counters (read inside the save transaction). */
+export function readSavedMarks(db) {
+  const version = Number(db.prepare("SELECT value FROM meta WHERE key = 'data_version'").get()?.value ?? 0)
+  const row = db.prepare('SELECT value_json FROM settings WHERE key = ?').get(ID_COUNTERS_KEY)
+  return { version, idCounters: row ? JSON.parse(row.value_json) : {} }
+}
+
 export function loadState(db) {
   const meta = Object.fromEntries(db.prepare('SELECT key, value FROM meta').all().map((r) => [r.key, r.value]))
-  const settings = Object.fromEntries(db.prepare('SELECT key, value_json FROM settings').all().map((r) => [r.key, JSON.parse(r.value_json)]))
+  // The 'idCounters' row (highest route/stop/schedule number ever issued) is
+  // kept apart from the settings the office edits.
+  const { [ID_COUNTERS_KEY]: idCounters = {}, ...settings } = Object.fromEntries(
+    db.prepare('SELECT key, value_json FROM settings').all().map((r) => [r.key, JSON.parse(r.value_json)]),
+  )
 
   // Every registered truck, each with its own route (route_id) and driver on duty.
   const maintenanceOf = db.prepare('SELECT * FROM maintenance_records WHERE truck_id = ? ORDER BY seq')
@@ -266,6 +280,7 @@ export function loadState(db) {
     sessions,
     adminPhoto: meta.admin_photo || null,
     settings,
+    idCounters,
     savedAt: meta.saved_at ?? null,
   })
 }
@@ -288,7 +303,8 @@ export function saveState(db, state) {
 
     db.exec('DELETE FROM settings')
     const setSetting = db.prepare('INSERT INTO settings (key, value_json) VALUES (?, ?)')
-    for (const [k, v] of Object.entries(state.settings)) setSetting.run(k, JSON.stringify(v))
+    for (const [k, v] of Object.entries(state.settings)) if (k !== ID_COUNTERS_KEY) setSetting.run(k, JSON.stringify(v))
+    if (state.idCounters && Object.keys(state.idCounters).length) setSetting.run(ID_COUNTERS_KEY, JSON.stringify(state.idCounters))
 
     db.exec('DELETE FROM trucks; DELETE FROM maintenance_records;')
     const addTruck = db.prepare(

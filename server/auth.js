@@ -15,15 +15,7 @@ export function verifyPassword(password, stored) {
   return expected.length === test.length && timingSafeEqual(expected, test)
 }
 
-// The signing secret: CLEANTRACK_SECRET if set, else one generated and kept in the database.
-export function getSecret(db) {
-  if (process.env.CLEANTRACK_SECRET) return process.env.CLEANTRACK_SECRET
-  const row = db.prepare("SELECT value FROM meta WHERE key = 'token_secret'").get()
-  if (row) return row.value
-  const secret = randomBytes(32).toString('hex')
-  db.prepare("INSERT INTO meta (key, value) VALUES ('token_secret', ?)").run(secret)
-  return secret
-}
+// The signing secret comes from resolveSecret (server/security.js).
 
 const b64 = (s) => Buffer.from(s).toString('base64url')
 const TTL_MS = 7 * 24 * 60 * 60 * 1000

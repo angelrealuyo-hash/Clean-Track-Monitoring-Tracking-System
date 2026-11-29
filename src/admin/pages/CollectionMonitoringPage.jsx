@@ -61,7 +61,7 @@ export default function CollectionMonitoringPage() {
   const [purok, setPurok] = useState('all')
   const [status, setStatus] = useState('all')
   const [selectedId, setSelectedId] = useState(stops[0]?.stop.id ?? null)
-  const [modal, setModal] = useState(null) // 'missed' | 'clearAll' | 'endRun'
+  const [modal, setModal] = useState(null) // 'missed' | 'clearOne' | 'clearAll' | 'endRun'
   const runOpen = Boolean(run && run.id === data.activeRunId)
 
   const q = query.trim().toLowerCase()
@@ -287,12 +287,7 @@ export default function CollectionMonitoringPage() {
                   type="button"
                   className="ct-btn ct-btn--secondary"
                   disabled={!selected.manual}
-                  onClick={() => {
-                    dispatch({ type: 'collection/clear', payload: { stopId: selected.stop.id } }).then((res) => {
-                      if (!res.ok) return
-                      toast('Result cleared')
-                    })
-                  }}
+                  onClick={() => setModal('clearOne')}
                 >
                   <RotateCcw size={15} /> Clear Result
                 </button>
@@ -371,6 +366,23 @@ export default function CollectionMonitoringPage() {
           <p>
             Use this when the driver cannot finish (for example, a stop cannot be reached). {summary.collected} of {summary.total} stops are
             collected; the rest are saved as not collected.
+          </p>
+        </ConfirmModal>
+      )}
+      {modal === 'clearOne' && selected && (
+        <ConfirmModal
+          title="Clear Result"
+          confirmLabel="Clear Result"
+          onClose={() => setModal(null)}
+          onConfirm={() => {
+            dispatch({ type: 'collection/clear', payload: { stopId: selected.stop.id } }).then((res) => {
+              if (!res.ok) return
+              toast('Result cleared')
+            })
+          }}
+        >
+          <p>
+            Remove the recorded result of <strong>{selected.stop.name}</strong>? The stop goes back to Not yet. Use only to correct a mistake.
           </p>
         </ConfirmModal>
       )}

@@ -22,6 +22,9 @@ if (!['Monday', 'Wednesday', 'Friday'].includes(manilaWeekday())) {
 }
 const tmp = mkdtempSync(join(tmpdir(), 'cleantrack-e2e-'))
 process.env.DB_PATH = join(tmp, 'test.db')
+// Development server with a throwaway database: allow the demo sign-in buttons
+// (never available in production; see server/security.js).
+process.env.CLEANTRACK_DEMO_LOGIN = 'true'
 process.env.CLEANTRACK_TICK_MS = '1500'
 delete process.env.SMTP_HOST
 const OUT = join(import.meta.dirname, 'screenshots')
@@ -44,7 +47,6 @@ const step = async (name, fn) => {
     check(`${name} (step crashed)`, false, e.message.split('\n')[0])
   }
 }
-const TODAY = manilaWeekday()
 
 // What the SERVER saved (admin view).
 let ADMIN_TOKEN
@@ -81,14 +83,15 @@ try {
     await a.fill('#admin-password', 'wrong-password')
     await a.getByRole('button', { name: 'Sign In', exact: true }).click()
     check('0b Wrong password shows the server error', await seen(a.getByRole('alert').getByText('Wrong email or password.')))
-    await a.getByRole('button', { name: 'Auto Fill' }).click()
+    check('0b2 Demo sign-in offered only because this development server allows it', await seen(a.getByRole('button', { name: 'Demo Sign-In' })))
+    // The normal way: email and password (this throwaway database's admin password).
+    await a.fill('#admin-password', 'SuperAdmin#2025')
     await a.getByRole('button', { name: 'Sign In', exact: true }).click()
-    check('0c Admin signs in (server token)', await a.waitForURL('**/admin/settings').then(() => true).catch(() => false))
+    check('0c Admin signs in with email and password (server token)', await a.waitForURL('**/admin/settings').then(() => true).catch(() => false))
     const resToken = (await (await fetch(`${B}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'resident', identifier: '0917 555 0192', password: 'resident123' }) })).json()).token
     const forbidden = await fetch(`${B}/api/actions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${resToken}` }, body: JSON.stringify({ type: 'settings/update', payload: { completionTarget: 50 } }) })
     check('0d Resident token cannot change admin settings (403)', forbidden.status === 403)
-    const lockedBtn = a.getByRole('button', { name: 'Reset Locked' })
-    check('0e Settings: Demo Reset shown as locked (button disabled, reason given)', (await seen(a.getByText('Demo Reset is locked', { exact: true }))) && (await lockedBtn.isDisabled()))
+    check('0e Settings: Demo Reset shown as locked (status and reason, no reset button)', (await seen(a.getByText('Demo Reset is locked', { exact: true }))) && (await a.getByRole('button', { name: /reset/i }).count()) === 0)
     const beforeReset = JSON.stringify(await serverState())
     const resetTry = await fetch(`${B}/api/admin/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ADMIN_TOKEN}` }, body: '{}' })
     check('0f Direct reset request refused (403); data unchanged', resetTry.status === 403 && /locked to protect system data/.test((await resetTry.json()).error) && JSON.stringify(await serverState()) === beforeReset)
@@ -97,7 +100,9 @@ try {
   await step('1. Admin creates schedule and route', async () => {
     await nav('Routes & Schedules')
     check('1-0 Routes list starts short, Show All lists every stop', (await a.locator('table').first().locator('tbody tr').count()) === 5)
-    await a.getByRole('button', { name: 'Show All', exact: true }).click()
+    // The stops card's own "Show All (n)" (the page-header one was removed).
+    await a.getByRole('button', { name: /^Show All \(\d+\)$/ }).first().click()
+    check('1-0b Stops card Show All lists every stop', (await a.locator('table').first().locator('tbody tr').count()) > 5)
     await a.getByRole('button', { name: 'Add Pickup Point' }).click()
     await a.fill('#as-name', 'New Corner (demo)')
     await a.selectOption('#as-purok', 'Purok 3')
@@ -109,12 +114,15 @@ try {
     await gone(a.getByRole('dialog'))
     const rows = await a.locator('table').first().locator('tbody tr strong').allTextContents()
     check('1a Pickup point added after Demo Stop 4 (saved on server)', rows[5] === 'New Corner (demo)' && (await serverState()).route.stops.some((s) => s.name === 'New Corner (demo)'))
-    await a.getByRole('button', { name: `Edit ${TODAY}` }).click()
-    check('1b0 Only Mon/Wed/Fri can be edited', (await a.getByRole('button', { name: 'Edit Tuesday' }).count()) === 0 && (await a.getByRole('button', { name: 'Edit Monday' }).count()) === 1)
-    await a.fill('#sc-start', '07:00')
-    await a.fill('#sc-end', '11:00')
-    await a.getByRole('dialog').getByRole('button', { name: 'Save Schedule' }).click()
-    check(`1b Today's (${TODAY}) schedule saved on server`, await seen(a.locator('tr', { hasText: TODAY }).getByText('07:00 AM - 11:00 AM')) && (await serverState()).weeklySchedule.find((x) => x.day === TODAY).window === '07:00 AM - 11:00 AM')
+    // No barangay-wide fallback schedule: each route has its own schedules.
+    check('1b0 No "Barangay Default Schedule" card; the route lists its own schedule', (await a.getByRole('heading', { name: 'Barangay Default Schedule' }).count()) === 0 && (await seen(a.getByRole('button', { name: 'Edit SCH-DEMO' }))))
+    await a.getByRole('button', { name: 'Edit SCH-DEMO' }).click()
+    await a.fill('#rs-start', '07:00')
+    await a.fill('#rs-end', '11:00')
+    await a.getByRole('dialog').getByRole('button', { name: /Save/ }).click()
+    await gone(a.getByRole('dialog'))
+    const demoSched = (await serverState()).routes.find((x) => x.id === 'RT-01').schedules.find((x) => x.id === 'SCH-DEMO')
+    check("1b The route's schedule time saved on server", (await seen(a.getByText('07:00 AM - 11:00 AM'))) && demoSched.startTime === '07:00 AM' && demoSched.endTime === '11:00 AM')
     await a.screenshot({ path: join(OUT, 'admin-routes.png'), fullPage: true })
   })
 
@@ -131,7 +139,8 @@ try {
     await a.getByRole('button', { name: 'Edit Vehicle', exact: true }).click()
     await a.selectOption('#t-status', 'active')
     await a.getByRole('button', { name: 'Update Vehicle' }).click()
-    check('2b Back to Active (live update to driver tab)', await d.getByRole('button', { name: /Start Route/ }).isEnabled({ timeout: 8000 }))
+    // isEnabled() does not wait; wait up to 8 s for the live update to enable the button.
+    check('2b Back to Active (live update to driver tab)', await seen(d.locator('button:enabled', { hasText: /Start Route/ })))
   })
 
   await step('2c. Truck Management: add, validate, edit, status, delete', async () => {
@@ -634,7 +643,7 @@ try {
     await a.getByRole('dialog').getByRole('button', { name: 'Add Route' }).click()
     await gone(a.getByRole('dialog'))
     const rt = () => serverState().then((s) => s.routes.find((r) => r.name === 'E2E Route Two'))
-    check('B1 Route added and shown', Boolean(await rt()) && (await a.getByRole('combobox', { name: 'Route' }).inputValue()) === (await rt()).id)
+    check('B1 Route added and shown', Boolean(await rt()) && (await a.getByRole('combobox', { name: 'Route', exact: true }).inputValue()) === (await rt()).id)
     await a.getByRole('button', { name: 'Add Schedule' }).click()
     const sd = a.getByRole('dialog')
     await sd.getByRole('button', { name: 'Add Schedule' }).click()
@@ -652,6 +661,19 @@ try {
     check('B4 Schedule can be deactivated', (await sched()).active === false)
     await a.getByRole('button', { name: 'Activate Evening' }).click()
     await seen(a.getByRole('button', { name: 'Deactivate Evening' }))
+    // A schedule can be deleted (after a confirmation).
+    await a.getByRole('button', { name: 'Add Schedule' }).click()
+    const td = a.getByRole('dialog')
+    await a.fill('#rs-label', 'Temporary')
+    await td.getByLabel('Saturday').check()
+    await a.fill('#rs-start', '09:00')
+    await td.getByRole('button', { name: 'Add Schedule' }).click()
+    await gone(td)
+    await a.getByRole('button', { name: 'Delete Temporary' }).click()
+    const confirmDel = await seen(a.getByRole('dialog', { name: 'Delete schedule?' }))
+    await a.getByRole('dialog').getByRole('button', { name: 'Delete Schedule' }).click()
+    await gone(a.getByRole('dialog'))
+    check('B4b Schedule deleted after confirmation (Evening kept)', confirmDel && (await rt()).schedules.map((x) => x.label).join() === 'Evening' && (await a.getByRole('button', { name: 'Delete Temporary' }).count()) === 0)
     // A dedicated truck for it.
     await nav('Truck Management')
     await a.getByRole('button', { name: 'Add Truck' }).first().click()
@@ -666,6 +688,17 @@ try {
     await a.getByRole('dialog').getByRole('button', { name: 'Assign Route' }).click()
     await gone(a.getByRole('dialog'))
     check('B5 Truck assigned to the route (shown in the list)', (await seen(a.locator('tbody tr', { hasText: 'TRK-03' }).getByText('E2E Route Two'))) && (await serverState()).trucks.find((t) => t.id === 'TRK-03').routeId === (await rt()).id)
+    // The route's truck can also be picked on Routes & Schedules.
+    await nav('Routes & Schedules')
+    await a.getByRole('combobox', { name: 'Route', exact: true }).selectOption({ label: 'E2E Route Two' })
+    const truckPick = a.locator('#rt-truck')
+    const showsTrk03 = (await truckPick.inputValue()) === 'TRK-03'
+    await truckPick.selectOption('')
+    await a.waitForTimeout(600)
+    const cleared = (await serverState()).trucks.find((t) => t.id === 'TRK-03').routeId === null
+    await truckPick.selectOption('TRK-03')
+    await a.waitForTimeout(600)
+    check('B5b Routes page truck picker: shows, clears and sets the route truck (saved)', showsTrk03 && cleared && (await serverState()).trucks.find((t) => t.id === 'TRK-03').routeId === (await rt()).id)
     // The top bar chooses which truck the truck screens show.
     await a.getByRole('combobox', { name: 'Viewing truck' }).selectOption('TRK-03')
     await nav("Collector's Management")
@@ -776,6 +809,151 @@ try {
     await lp.getByRole('button', { name: 'Sign In', exact: true }).click()
     check('Admin login still signs in', await lp.waitForURL(/\/admin$/).then(() => true).catch(() => false))
     await lp.close()
+  })
+
+  await step('System audit fixes', async () => {
+    // The office sets a new password for a resident who forgot theirs.
+    await a.goto(`${B}/admin/residents`)
+    await a.getByRole('button', { name: 'Set new password for Pedro Santos' }).click()
+    const dlg = a.getByRole('dialog')
+    await dlg.locator('#res-pw-next').fill('pedro-new-1')
+    await dlg.locator('#res-pw-again').fill('pedro-new-2')
+    await dlg.getByRole('button', { name: 'Set Password' }).click()
+    check('X1 Set resident password: the two entries must match', await seen(dlg.getByText('The two passwords do not match.')))
+    await dlg.locator('#res-pw-again').fill('pedro-new-1')
+    await dlg.getByRole('button', { name: 'Set Password' }).click()
+    await gone(a.getByRole('dialog'))
+    const signIn = (password) => fetch(`${B}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'resident', identifier: '0918 111 2233', password }) }).then((x) => x.status)
+    check('X2 Resident signs in with the new password; the old one is refused', (await signIn('pedro-new-1')) === 200 && (await signIn('pedro1')) === 401)
+    // Admin "Forgot Password?" explains what to do instead of pretending to send a link.
+    const lp = watch(await browser.newPage({ viewport: { width: 1366, height: 768 } }))
+    await lp.goto(`${B}/admin/login`)
+    await lp.getByRole('button', { name: 'Forgot Password?' }).click()
+    check('X3 Admin Forgot Password: honest help, no fake "Send Reset Link"', (await seen(lp.getByText(/Password reset by email is not available yet/))) && (await lp.getByRole('button', { name: /Send Reset Link/ }).count()) === 0)
+    await lp.close()
+    // Residents only watch the truck: no button that the server would refuse.
+    await r.goto(`${B}/resident/track`)
+    await r.locator('.m-page').first().waitFor()
+    check('X4 Resident Track: no "start the truck" button', (await r.getByRole('button', { name: /start the truck/i }).count()) === 0)
+    // Export buttons say what they export.
+    await a.goto(`${B}/admin/analytics`)
+    check('X5 Analytics: export buttons are named by what they export', (await seen(a.getByRole('button', { name: 'Export Collection Runs (CSV)' }))) && (await seen(a.getByRole('button', { name: 'Export Answers (CSV)' }))))
+  })
+
+  await step('Maps without a route still show the area', async () => {
+    // A truck with no route: the map still renders (tiles), with the reason on top.
+    // A truck with no route (added to this throwaway database if every truck has one).
+    let idle = (await serverState()).trucks.find((t) => !t.routeId)
+    if (!idle) {
+      await fetch(`${B}/api/actions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ADMIN_TOKEN}` }, body: JSON.stringify({ type: 'truck/add', payload: { id: 'TRK-09', plateNumber: 'MAP 909', type: 'Mini Compactor', capacityTons: 5, fuel: 'Diesel', status: 'active' } }) })
+      idle = (await serverState()).trucks.find((t) => !t.routeId)
+    }
+    await a.goto(`${B}/admin/live-tracking`)
+    await a.getByLabel('Viewing truck').selectOption(idle.id)
+    await a.locator('.ct-map__notice', { hasText: `${idle.id} has no collection route yet` }).waitFor({ timeout: 8000 }).catch(() => {})
+    const tiles = await a.locator('.leaflet-container img.leaflet-tile-loaded').first().waitFor({ timeout: 10000 }).then(() => true).catch(() => false)
+    const otherRoutes = await a.locator('.leaflet-container path.leaflet-interactive').count()
+    check('MAP1 Live Tracking: truck without a route still shows the map (tiles, other routes, notice)', tiles && otherRoutes > 0 && (await seen(a.locator('.ct-map__notice'))))
+    await a.goto(`${B}/admin`)
+    const dash = await a.locator('.dashboard__map .leaflet-container img.leaflet-tile-loaded').first().waitFor({ timeout: 10000 }).then(() => true).catch(() => false)
+    check('MAP2 Dashboard map shows for a truck without a route', dash && (await seen(a.locator('.dashboard__map .ct-map__notice'))))
+    // Back to the first truck for the following steps.
+    await a.getByLabel('Viewing truck').selectOption('TRK-01')
+  })
+
+  await step('Route map pins (typed coordinates, moving pins, map centre)', async () => {
+    // Test coordinates only; they are not a real place.
+    await a.goto(`${B}/admin/settings`)
+    await a.fill('#st-center-lat', '14.5')
+    await a.fill('#st-center-lng', 'abc')
+    await a.getByRole('button', { name: 'Save Changes' }).first().click()
+    const centreRefused = await seen(a.getByText(/Enter both: latitude/))
+    await a.fill('#st-center-lng', '121.05')
+    await a.getByRole('button', { name: 'Save Changes' }).first().click()
+    await a.getByText('Settings saved').waitFor({ timeout: 8000 }).catch(() => {})
+    check('M1 Settings: map centre is checked and saved', centreRefused && JSON.stringify((await serverState()).settings.mapCenter) === JSON.stringify([14.5, 121.05]))
+
+    await a.goto(`${B}/admin/routes`)
+    await a.getByRole('button', { name: 'Add Route' }).click()
+    let dlg = a.getByRole('dialog')
+    await dlg.locator('#ar-name').fill('Pin Test Route')
+    await dlg.locator('#ar-depot-lat').fill('14.51')
+    await dlg.locator('#ar-depot-lng').fill('121.06')
+    await dlg.getByRole('button', { name: 'Add Route' }).click()
+    await gone(a.getByRole('dialog'))
+    let route = (await serverState()).routes.find((x) => x.name === 'Pin Test Route')
+    check('M2 Add Route: depot typed as latitude/longitude', JSON.stringify(route?.stops.map((x) => x.coords)) === JSON.stringify([[14.51, 121.06], [14.51, 121.06]]))
+
+    await a.getByRole('button', { name: 'Add Pickup Point' }).click()
+    dlg = a.getByRole('dialog')
+    await dlg.locator('#as-name').fill('Typed Corner')
+    await dlg.locator('#as-purok').selectOption('Purok 1')
+    const reminder = await seen(dlg.getByText(/Purok 1 also has pickup points on/), 3000)
+    await dlg.locator('#as-loc-lat').fill('14.512345')
+    await dlg.locator('#as-loc-lng').fill('121.061234')
+    await dlg.getByRole('button', { name: 'Add to Route' }).click()
+    await gone(a.getByRole('dialog'))
+    route = (await serverState()).routes.find((x) => x.name === 'Pin Test Route')
+    const corner = route?.stops.find((x) => x.name === 'Typed Corner')
+    check('M3 Add pickup point with typed coordinates; shared purok is a reminder, not a block', reminder && JSON.stringify(corner?.coords) === JSON.stringify([14.512345, 121.061234]))
+
+    await a.getByRole('button', { name: 'Edit Typed Corner' }).click()
+    dlg = a.getByRole('dialog')
+    await dlg.locator('#s-loc-lat').fill('14.513')
+    await dlg.getByRole('button', { name: 'Save Stop' }).click()
+    await gone(a.getByRole('dialog'))
+    route = (await serverState()).routes.find((x) => x.name === 'Pin Test Route')
+    check('M4 Edit pickup point: pin moved', JSON.stringify(route?.stops.find((x) => x.name === 'Typed Corner')?.coords) === JSON.stringify([14.513, 121.061234]))
+
+    await a.getByRole('button', { name: 'Edit Truck Depot (Start)' }).click()
+    dlg = a.getByRole('dialog')
+    const linked = await dlg.getByLabel(/Move the end depot/).isChecked()
+    await dlg.locator('#s-loc-lat').fill('14.52')
+    await dlg.locator('#s-loc-lng').fill('121.07')
+    await dlg.getByRole('button', { name: 'Save Stop' }).click()
+    await gone(a.getByRole('dialog'))
+    route = (await serverState()).routes.find((x) => x.name === 'Pin Test Route')
+    check('M5 Edit start depot: both depots moved together (option on by default)', linked && JSON.stringify([route?.stops[0].coords, route?.stops.at(-1).coords]) === JSON.stringify([[14.52, 121.07], [14.52, 121.07]]))
+  })
+
+  await step('Admin UI cleanup (removed controls; the rest still works)', async () => {
+    await a.goto(`${B}/admin`)
+    await a.locator('.admin-page h1').waitFor()
+    check('U1 Dashboard: no "All on the map" button; the map is still there', (await a.getByRole('link', { name: /All on the map/i }).count()) === 0 && (await seen(a.locator('.leaflet-container'))))
+
+    await a.goto(`${B}/admin/live-tracking`)
+    await a.locator('.admin-page h1').waitFor()
+    const noCenter = (await a.getByRole('button', { name: 'Center on Truck' }).count()) === 0
+    await a.getByRole('button', { name: 'Whole Route' }).click()
+    check('U2 Live Tracking: no "Center on Truck"; map, truck marker and other map tools remain', noCenter && (await seen(a.locator('.ct-truck-marker'))) && (await a.getByRole('button', { name: 'Center on Map' }).count()) === 1)
+    // Whole Route sits just above the truck card, right edges aligned; no X button.
+    const place = await a.evaluate(() => {
+      const t = document.querySelector('.lt-map-tools').getBoundingClientRect()
+      const c = document.querySelector('.lt-detail').getBoundingClientRect()
+      return { above: t.bottom <= c.top && c.top - t.bottom <= 14, aligned: Math.abs(t.right - c.right) < 2 }
+    })
+    check('U2b Whole Route above the truck card (aligned, no overlap); no X button', place.above && place.aligned && (await a.getByRole('button', { name: /Close Whole Route/ }).count()) === 0)
+
+    await a.goto(`${B}/admin/truck`)
+    await a.locator('.admin-page h1').waitFor()
+    const headerHasLog = (await a.locator('.admin-page__header, .page-header').getByRole('button', { name: /Log Maintenance/ }).count()) > 0
+    const logButtons = await a.getByRole('button', { name: /Log Maintenance/ }).count()
+    await a.getByRole('button', { name: /Log Maintenance/ }).first().click()
+    const logDialog = await seen(a.getByRole('dialog', { name: /Log Maintenance Service/ }))
+    await a.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+    check('U3 Truck Management: one "Log Maintenance" left (truck details) and it opens the form', !headerHasLog && logButtons === 1 && logDialog)
+
+    await a.goto(`${B}/admin/routes`)
+    await a.locator('.admin-page h1').waitFor()
+    const header = a.locator('.admin-page').locator('header').first()
+    const headerOk = (await header.getByRole('button', { name: 'Show All', exact: true }).count()) === 0 && (await a.getByRole('button', { name: 'Edit Route' }).count()) === 1
+    await a.getByRole('button', { name: 'Edit Route' }).click()
+    const editOpens = await seen(a.getByRole('dialog'))
+    await a.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+    const kind = a.locator('#ex-kind')
+    const noArrow = (await kind.evaluate((el) => getComputedStyle(el).appearance)) === 'none'
+    check('U4 Routes: no header Show All / Edit Route; Edit Route in the route panel still opens', headerOk && editOpens)
+    check('U5 Suspended Pickups: section, form and list remain; Type field has no arrow but works', noArrow && (await kind.isEnabled()) && (await seen(a.getByRole('heading', { name: /Suspended Pickups/ }))) && (await seen(a.getByRole('button', { name: 'Add', exact: true }))))
   })
 } finally {
   await browser.close()

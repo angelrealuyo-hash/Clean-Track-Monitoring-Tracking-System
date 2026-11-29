@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { Route as RouteIcon, Search, UserCheck, UserX, Users } from 'lucide-react'
+import { KeyRound, Route as RouteIcon, Search, UserCheck, UserX, Users } from 'lucide-react'
 import PageHeader from '../components/PageHeader.jsx'
 import StatCard from '../components/StatCard.jsx'
 import Avatar from '../../components/Avatar.jsx'
 import StatusBadge from '../../components/StatusBadge.jsx'
+import ResidentPasswordModal from '../components/ResidentPasswordModal.jsx'
 import { useData } from '../../store/dataContext.js'
 import { useToast } from '../../components/toast/toastContext.js'
 import { routeById, truckOfRoute } from '../../store/fleet.js'
@@ -13,11 +14,13 @@ import '../components/AdminPage.css'
 // Registered residents and the collection route each one chose. Residents
 // choose their own route in the Resident app; the office can assign or
 // change it here (e.g. after a phone call). Nobody is given a route by guess.
+// A resident who forgot their password gets a new one from the office here.
 export default function ResidentsPage() {
   const { data, dispatch } = useData()
   const toast = useToast()
   const [query, setQuery] = useState('')
   const [routeFilter, setRouteFilter] = useState('all') // 'all' | 'none' | routeId
+  const [pwFor, setPwFor] = useState(null) // resident getting a new password
   const routes = data.routes ?? []
   const residents = data.residents ?? []
   const chosen = residents.filter((r) => r.routeId).length
@@ -84,12 +87,13 @@ export default function ResidentsPage() {
                 <th>Contact</th>
                 <th>Registered</th>
                 <th>Collection Route</th>
+                <th>Sign-in</th>
               </tr>
             </thead>
             <tbody>
               {shown.length === 0 && (
                 <tr>
-                  <td colSpan={5}>
+                  <td colSpan={6}>
                     <p className="ct-empty">No residents match.</p>
                   </td>
                 </tr>
@@ -128,6 +132,11 @@ export default function ResidentsPage() {
                       </select>
                       {route && <small>{truck ? `Truck ${truck.id}` : <StatusBadge tone="amber">No truck yet</StatusBadge>}</small>}
                     </td>
+                    <td>
+                      <button type="button" className="ct-btn ct-btn--secondary ct-nowrap" aria-label={`Set new password for ${r.name}`} onClick={() => setPwFor(r)}>
+                        <KeyRound size={14} /> Set Password
+                      </button>
+                    </td>
                   </tr>
                 )
               })}
@@ -140,6 +149,7 @@ export default function ResidentsPage() {
           </span>
         </div>
       </article>
+      {pwFor && <ResidentPasswordModal resident={pwFor} onClose={() => setPwFor(null)} />}
     </div>
   )
 }

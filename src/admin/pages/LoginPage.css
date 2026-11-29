@@ -151,6 +151,15 @@
   border-top: 1px solid var(--ct-border);
 }
 
+.admin-login__forgot {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 .admin-login__footer {
   display: flex;
   flex-wrap: wrap;

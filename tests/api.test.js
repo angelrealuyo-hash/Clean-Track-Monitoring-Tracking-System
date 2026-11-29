@@ -76,11 +76,13 @@ test('full workflow persists in the database and is shared across roles', async 
   const drv = await login('driver', 'driver.ortiz@cleantrack.ph', 'driver123')
   const res = await login('resident', 'maria.santos@email.com', 'resident123')
 
-  // Admin changes today's schedule -> resident sees it.
-  const day = new Date().toLocaleDateString('en-US', { weekday: 'long' })
-  assert.equal((await act(adm, 'schedule/update', { day, patch: { window: '07:00 AM - 11:00 AM' } })).status, 200)
+  // Admin changes the route's schedule -> resident sees it.
+  assert.equal((await act(adm, 'route/updateSchedule', { id: 'SCH-DEMO', patch: { startTime: '07:00 AM', endTime: '11:00 AM' } })).status, 200)
   const resState = (await call('/state', { token: res })).json.data
-  assert.equal(resState.weeklySchedule.find((d) => d.day === day).window, '07:00 AM - 11:00 AM')
+  const sched = resState.routes.find((r) => r.id === 'RT-01')?.schedules.find((x) => x.id === 'SCH-DEMO') ?? resState.route.schedules.find((x) => x.id === 'SCH-DEMO')
+  assert.equal(`${sched.startTime} - ${sched.endTime}`, '07:00 AM - 11:00 AM')
+  // The old barangay-wide weekly schedule cannot be edited any more (no fallback schedule).
+  assert.equal((await act(adm, 'schedule/update', { day: 'Monday', patch: { window: '07:00 AM - 11:00 AM' } })).status, 403)
 
   // Driver starts the route and records a stop -> admin sees it with driver identity.
   assert.equal((await act(drv, 'run/start', { by: 'admin' })).status, 200)

@@ -5,7 +5,7 @@ import { currentRun, getCollectionSummary, getStopStatus } from '../../store/sel
 import { isCollectionStop } from '../../services/trackingSimulation.js'
 import { todayISO } from '../../utils/format.js'
 import { exceptionOn } from '../../data/schedule.js'
-import { collectionsOn, routeDaysLabel, usesOwnSchedules } from '../../store/fleet.js'
+import { collectionsOn, hasNoSchedule, routeDaysLabel, usesOwnSchedules } from '../../store/fleet.js'
 
 // Everything the Driver screens need about today's route:
 // the driver, the truck, each collection stop's status, and the next target.
@@ -39,6 +39,8 @@ export function useDriverRoute() {
   const slots = usesOwnSchedules(route) ? todays.map((c) => ({ ...c, trip: tripOf(c) })) : []
   const nextSlot = slots.find((c) => !c.trip) ?? null
   const daysLabel = routeDaysLabel(route)
+  // No active schedule: no collection days or times (no fallback schedule).
+  const noSchedule = hasNoSchedule(route)
 
   // Queue for My Route: the stop to do now first, then the rest still to do
   // (in route order), then stops to go back to ("could not pick up"), then the
@@ -53,5 +55,5 @@ export function useDriverRoute() {
   }
   const allCollected = stops.length > 0 && stops.every((s) => s.status === 'collected')
 
-  return { ...tracking, data, dispatch, driver, truck, assigned, stops, summary, target, queue, allCollected, todaysRun, slots, nextSlot, daysLabel, collectionToday, todayException, crew: data.crew ?? [], run }
+  return { ...tracking, data, dispatch, driver, truck, assigned, stops, summary, target, queue, allCollected, todaysRun, slots, nextSlot, daysLabel, noSchedule, collectionToday, todayException, crew: data.crew ?? [], run }
 }

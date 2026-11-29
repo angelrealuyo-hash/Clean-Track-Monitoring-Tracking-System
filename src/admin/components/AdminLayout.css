@@ -100,7 +100,7 @@
   color: var(--ct-text-muted);
 }
 
-/* Every sidebar label stays on one line (e.g. "Truck Management" + badge). */
+/* Every sidebar label stays on one line (e.g. "Resident Reports" + badge). */
 .admin-nav__link > span:not(.admin-nav__badge) {
   min-width: 0;
   overflow: hidden;

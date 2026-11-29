@@ -53,7 +53,7 @@ export default function HomePage() {
           <div className="m-box">
             <small>Your route</small>
             <strong>
-              <RouteIcon size={12} /> {route.shortName}
+              <RouteIcon size={12} /> {route.shortName || route.name}
             </strong>
           </div>
         </div>
@@ -147,7 +147,7 @@ export default function HomePage() {
         </p>
         <div className="m-box drv-gap">
           <small>Today&apos;s pickup</small>
-          <strong>{r.collectionToday ? `Collection day · ${r.todaysRun?.window}` : `No collection today (${r.daysLabel} only)`}</strong>
+          <strong>{r.collectionToday ? `Collection day · ${r.todaysRun?.window}` : r.noSchedule ? 'No collection schedule yet' : `No collection today (${r.daysLabel} only)`}</strong>
         </div>
         {r.collectionToday && r.slots.length > 0 && (
           <ul className="drv-slots" aria-label="Today's collections">

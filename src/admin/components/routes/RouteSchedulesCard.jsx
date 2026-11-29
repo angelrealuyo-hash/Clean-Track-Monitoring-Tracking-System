@@ -1,19 +1,21 @@
 import { useState } from 'react'
-import { CalendarPlus, Pencil, Power } from 'lucide-react'
+import { CalendarPlus, Pencil, Power, Trash2 } from 'lucide-react'
 import StatusBadge from '../../../components/StatusBadge.jsx'
 import ScheduleFormModal from './ScheduleFormModal.jsx'
+import ConfirmModal from '../../../components/ConfirmModal.jsx'
 import { useData } from '../../../store/dataContext.js'
 import { useToast } from '../../../components/toast/toastContext.js'
-import { schedulesOf, usesOwnSchedules, windowOf } from '../../../store/fleet.js'
+import { hasNoSchedule, schedulesOf, windowOf } from '../../../store/fleet.js'
 import { todayName } from '../../../utils/format.js'
 
 // A route's own collection schedules (several per route, e.g. early morning
-// and evening). A route without schedules follows the barangay-wide default
-// schedule shown below this card.
+// and evening). A route without an active schedule has no collection days or
+// times: there is no barangay-wide fallback schedule.
 export default function RouteSchedulesCard({ route }) {
   const { dispatch } = useData()
   const toast = useToast()
   const [editing, setEditing] = useState(null) // null | 'new' | schedule
+  const [removing, setRemoving] = useState(null) // schedule to delete
   const schedules = schedulesOf(route)
   const today = todayName()
 
@@ -33,15 +35,22 @@ export default function RouteSchedulesCard({ route }) {
       if (res.ok) toast(x.active === false ? 'Schedule active' : 'Schedule inactive')
     })
 
+  const remove = (x) =>
+    dispatch({ type: 'route/deleteSchedule', payload: { id: x.id, routeId: route.id } }).then((res) => {
+      if (res.ok) toast(`${x.label || x.id} deleted`)
+    })
+
   return (
     <article className="ct-card" aria-label="Route collection schedules">
       <div className="ct-card__header">
         <div>
           <h2>Collection Schedules · {route.name}</h2>
           <p>
-            {usesOwnSchedules(route)
+            {!hasNoSchedule(route)
               ? 'This route uses its own days and times (Philippine time). Residents and the driver of this route see them.'
-              : 'No schedules yet: this route follows the barangay default schedule below. Add the schedules the barangay confirmed.'}
+              : schedules.length
+                ? 'No active schedule: this route has no collection days or times until a schedule is active.'
+                : 'No schedules yet: this route has no collection days or times until you add one. Add the schedules the barangay confirmed.'}
           </p>
         </div>
         <button type="button" className="ct-btn ct-btn--soft routes-add" onClick={() => setEditing('new')}>
@@ -85,6 +94,9 @@ export default function RouteSchedulesCard({ route }) {
                         >
                           <Power size={16} />
                         </button>
+                        <button type="button" className="ct-icon-btn" aria-label={`Delete ${x.label || x.id}`} title="Delete" onClick={() => setRemoving(x)}>
+                          <Trash2 size={16} />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -93,6 +105,17 @@ export default function RouteSchedulesCard({ route }) {
             </table>
           </div>
         </div>
+      )}
+      {removing && (
+        <ConfirmModal title="Delete schedule?" confirmLabel="Delete Schedule" onClose={() => setRemoving(null)} onConfirm={() => remove(removing)}>
+          <p>
+            Delete <strong>{removing.label || 'Collection'}</strong> ({removing.days.join(', ')}, {windowOf(removing)}) from {route.name}? Past trips
+            keep their records. To pause it instead, deactivate it.
+          </p>
+          {schedules.filter((x) => x.active !== false && x.id !== removing.id).length === 0 && (
+            <div className="ct-alert ct-alert--warning">This route will have no collection days until you add or activate a schedule.</div>
+          )}
+        </ConfirmModal>
       )}
       {editing && <ScheduleFormModal route={route} schedule={editing === 'new' ? null : editing} onSave={save} onClose={() => setEditing(null)} />}
     </article>

@@ -148,11 +148,12 @@ export default function DataProvider({ children }) {
       token,
       dispatch,
       reload: load,
+      role,
       // Office: which truck the truck-specific screens show.
       viewingTruckId: data?.truck?.id ?? null,
       setViewingTruck,
     }),
-    [data, key, store, token, dispatch, load, setViewingTruck],
+    [data, key, store, token, dispatch, load, setViewingTruck, role],
   )
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>
 }

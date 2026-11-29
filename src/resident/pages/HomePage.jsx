@@ -69,7 +69,7 @@ export default function HomePage() {
               <dt>
                 <RouteIcon size={13} /> Area
               </dt>
-              <dd>{route.shortName}</dd>
+              <dd>{route.shortName || route.name}</dd>
             </dl>
             <div className="ct-alert res-gap">
               <CircleCheck size={15} />
@@ -80,7 +80,9 @@ export default function HomePage() {
           <p className="res-gap">
             {t.todayException
               ? `No pickup today: ${t.todayException.reason}. `
-              : `No pickup today (${t.today}). Pickup days are ${t.daysLabel}. `}
+              : t.noSchedule
+                ? 'No pickup days are set for your route yet. '
+                : `No pickup today (${t.today}). Pickup days are ${t.daysLabel}. `}
             <Link to="/resident/schedule">See the pickup days</Link>.
           </p>
         )}
@@ -101,13 +103,9 @@ export default function HomePage() {
           </strong>
           <StatusBadge tone="amber">Demo location</StatusBadge>
         </div>
-        {t.error ? (
-          <p className="ct-empty">{t.error}</p>
-        ) : (
-          <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
-            <TrackingMap className="m-map" route={route} state={state} progress={progress} truckLabel={truck.id} />
-          </ErrorBoundary>
-        )}
+        <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
+          <TrackingMap className="m-map" route={route} state={state} progress={progress} truckLabel={truck.id} notice={t.error} mapCenter={data.settings?.mapCenter} />
+        </ErrorBoundary>
         <Link to="/resident/track" className="res-card-link">
           See the truck on the map <ArrowRight size={14} />
         </Link>

@@ -87,3 +87,8 @@
   height: 40px;
   font-size: 14px;
 }
+
+/* Buttons in table cells keep their label on one line. */
+.ct-nowrap {
+  white-space: nowrap;
+}

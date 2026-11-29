@@ -33,6 +33,56 @@ import {
 
 const now = () => new Date().toISOString()
 
+// IDs a new route, pickup point or schedule must never take: the current ones
+// AND every one still referenced by saved history (collection runs and their
+// copied stops, resident feedback, reports, notifications, driver problem
+// reports). Otherwise a new route could inherit an old route's history and
+// route messages after the old route was deleted.
+const asIds = (values) => values.filter(Boolean).map((id) => ({ id }))
+export function usedRouteIds(state) {
+  return asIds([
+    ...routesOf(state).map((r) => r.id),
+    ...(state.runs ?? []).map((r) => r.routeId),
+    ...(state.collectionFeedback ?? []).map((f) => f.routeId),
+    ...(state.reports ?? []).map((r) => r.routeId),
+    ...(state.notifications ?? []).map((n) => n.routeId),
+    // Automatic messages carry the route in their key (e.g. schedule-2026-11-27-RT-01).
+    ...(state.notifications ?? []).flatMap((n) => String(n.key ?? '').match(/RT-\d+/g) ?? []),
+    ...(state.broadcasts ?? []).map((b) => b.routeId),
+  ])
+}
+export function usedStopIds(state) {
+  return asIds([
+    ...allStops(state).map((s) => s.id),
+    ...(state.runs ?? []).flatMap((r) => [...(r.stops ?? []).map((s) => s.id), ...Object.keys(r.results ?? {})]),
+    ...(state.driverIssues ?? []).map((x) => x.stopId),
+  ])
+}
+export function usedScheduleIds(state) {
+  return asIds([...routesOf(state).flatMap(schedulesOf).map((x) => x.id), ...(state.runs ?? []).map((r) => r.scheduleId)])
+}
+
+/**
+ * Issues new IDs for routes (RT), stops (STP) and schedules (SCH): one more
+ * than the higher of the saved counter (the highest number ever issued, kept
+ * in the settings table as 'idCounters') and every ID still in use or held by
+ * history. So an ID is never issued twice, even after it was deleted and
+ * nothing refers to it any more. Returns { ids, idCounters }.
+ */
+export function issueIds(state, prefix, used, count = 1, width = 2) {
+  let n = Math.max(Number(state.idCounters?.[prefix]) || 0, highestNumber(used))
+  const ids = []
+  for (let i = 0; i < count; i++) ids.push(`${prefix}-${String(++n).padStart(width, '0')}`)
+  return { ids, idCounters: { ...(state.idCounters ?? {}), [prefix]: n } }
+}
+
+function highestNumber(items) {
+  return items.reduce((m, it) => {
+    const n = Number(String(it.id).split('-').pop())
+    return Number.isFinite(n) && n > m ? n : m
+  }, 0)
+}
+
 export function nextId(prefix, items, width = 2) {
   const max = items.reduce((m, it) => {
     const n = Number(String(it.id).split('-').pop())
@@ -307,11 +357,11 @@ function reduce(state, action) {
 
     // ---------- Routes ----------
     case 'route/add': {
-      const stops = allStops(state)
-      const start = nextId('STP', stops)
-      const end = nextId('STP', [...stops, { id: start }])
+      const stopIds = issueIds(state, 'STP', usedStopIds(state), 2)
+      const [start, end] = stopIds.ids
+      const routeIds = issueIds({ idCounters: stopIds.idCounters }, 'RT', usedRouteIds(state))
       const route = {
-        id: p.id ?? nextId('RT', routesOf(state)),
+        id: routeIds.ids[0],
         name: p.name,
         shortName: p.shortName ?? '',
         startTime: p.startTime ?? '',
@@ -323,14 +373,14 @@ function reduce(state, action) {
         // Collection schedules are added separately (route/addSchedule).
         schedules: [],
       }
-      return { ...state, routes: [...routesOf(state), route] }
+      return { ...state, routes: [...routesOf(state), route], idCounters: routeIds.idCounters }
     }
 
     // ---------- Route schedules (several per route) ----------
     case 'route/addSchedule': {
-      const all = routesOf(state).flatMap(schedulesOf)
+      const issued = issueIds(state, 'SCH', usedScheduleIds(state))
       const schedule = {
-        id: nextId('SCH', all),
+        id: issued.ids[0],
         label: p.label ?? '',
         days: p.days,
         startTime: p.startTime,
@@ -338,7 +388,8 @@ function reduce(state, action) {
         active: p.active !== false,
         createdAt: now(),
       }
-      return updateRoute(state, p.routeId, (r) => ({ ...r, schedules: [...schedulesOf(r), schedule] }))
+      const withSchedule = updateRoute(state, p.routeId, (r) => ({ ...r, schedules: [...schedulesOf(r), schedule] }))
+      return withSchedule === state ? state : { ...withSchedule, idCounters: issued.idCounters }
     }
 
     // The schedule stays on its route; only its details change.
@@ -347,6 +398,9 @@ function reduce(state, action) {
       if (!found) return state
       return updateRoute(state, found.route.id, (r) => ({ ...r, schedules: schedulesOf(r).map((x) => (x.id === p.id ? { ...x, ...p.patch } : x)) }))
     }
+
+    case 'route/deleteSchedule':
+      return updateRoute(state, p.routeId, (r) => ({ ...r, schedules: schedulesOf(r).filter((x) => x.id !== p.id) }))
 
     case 'route/delete':
       return { ...state, routes: routesOf(state).filter((r) => r.id !== p.id) }
@@ -357,17 +411,23 @@ function reduce(state, action) {
     }
 
     case 'route/updateStop':
-      return updateRoute(state, routeOfStop(state, p.id)?.id, (r) => ({ ...r, stops: r.stops.map((s) => (s.id === p.id ? { ...s, ...p.patch } : s)) }))
+      return updateRoute(state, routeOfStop(state, p.id)?.id, (r) => ({
+        ...r,
+        stops: r.stops.map((s) => (s.id === p.id ? { ...s, ...p.patch } : s.id === p.alsoId && p.patch.coords ? { ...s, coords: p.patch.coords } : s)),
+      }))
 
     case 'route/addStop': {
       const routeId = routeOfStop(state, p.afterId)?.id ?? p.routeId ?? defaultRouteId(state)
-      const stop = { id: nextId('STP', allStops(state)), name: p.name, purok: p.purok, households: p.households, coords: p.coords }
-      return editStops(state, routeId, (stops) => {
+      const issued = issueIds(state, 'STP', usedStopIds(state))
+      const stop = { id: issued.ids[0], name: p.name, purok: p.purok, households: p.households, coords: p.coords }
+      const added = editStops(state, routeId, (stops) => {
         // Insert after the chosen stop; never after the end depot.
         const after = stops.findIndex((s) => s.id === p.afterId)
         const at = after === -1 || after >= stops.length - 1 ? stops.length - 1 : after + 1
         return [...stops.slice(0, at), stop, ...stops.slice(at)]
       })
+      // The counter moves only when the stop was really added.
+      return added === state ? state : { ...added, idCounters: issued.idCounters }
     }
 
     case 'route/removeStop':
@@ -388,12 +448,6 @@ function reduce(state, action) {
         ;[moved[i], moved[j]] = [moved[j], moved[i]]
         return moved
       })
-
-    case 'schedule/update':
-      return {
-        ...state,
-        weeklySchedule: state.weeklySchedule.map((d) => (d.day === p.day ? { ...d, ...p.patch } : d)),
-      }
 
     // ---------- Collection runs (per truck) ----------
     case 'run/start': {
@@ -536,6 +590,11 @@ function reduce(state, action) {
     }
 
     // The route a resident chose (or null). Never set to a guessed route.
+    // Account only (server side): nothing in the shared data changes. A new
+    // object (not the same state) so the server saves and runs the account change.
+    case 'resident/setPassword':
+      return { ...state }
+
     case 'resident/assignRoute':
       return { ...state, residents: state.residents.map((r) => (r.id === p.residentId ? { ...r, routeId: p.routeId ?? null } : r)) }
 

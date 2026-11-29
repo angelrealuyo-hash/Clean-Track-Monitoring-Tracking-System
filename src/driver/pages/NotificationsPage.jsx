@@ -26,7 +26,7 @@ export default function NotificationsPage() {
         <div className="m-grow">
           <strong>{driver.name}</strong>
           <p className="m-muted">
-            Truck {data.truck.id} · {data.route.shortName}
+            Truck {data.truck.id} · {data.route.shortName || data.route.name}
           </p>
         </div>
         <button

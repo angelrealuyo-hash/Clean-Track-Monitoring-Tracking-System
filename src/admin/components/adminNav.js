@@ -17,7 +17,7 @@ export const adminNavGroups = [
   [
     { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
     { to: '/admin/live-tracking', label: 'Live Tracking', icon: MapPin },
-    { to: '/admin/truck', label: 'Truck Management', icon: Truck, badge: 'truck' },
+    { to: '/admin/truck', label: 'Truck Management', icon: Truck },
     { to: '/admin/collectors', label: "Collector's Management", icon: Users },
     { to: '/admin/routes', label: 'Routes & Schedules', icon: Route },
     { to: '/admin/collection', label: 'Collection Monitoring', icon: ClipboardCheck },

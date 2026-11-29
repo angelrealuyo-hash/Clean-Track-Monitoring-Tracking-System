@@ -24,6 +24,9 @@ export const defaultSettings = {
   // Office number for the Driver app's "Call the Office" button. Empty until
   // the admin enters the real number in Settings (no number is made up).
   officePhone: '',
+  // Where maps open when a route has no pins yet. Empty until the admin enters
+  // verified coordinates in Settings (no location is guessed).
+  mapCenter: null,
 }
 
 const clone = (v) => structuredClone(v)
@@ -40,9 +43,11 @@ export function createInitialData() {
     trucks: [clone(truck)],
     drivers: clone(drivers),
     // Every collection route. One purok's pickup points are on one route only.
-    // The demo route has no route schedules: the barangay-wide weekly schedule
-    // below still decides collection days until route schedules are in use.
-    routes: [{ ...demoRoute, schedules: [] }],
+    // A NEW, EMPTY development/test database only: the demo route with its own
+    // schedule (Monday, Wednesday and Friday, 06:00-10:00 AM). There is no
+    // barangay-wide fallback: a route without an active schedule has no
+    // collection days. Existing databases are never seeded.
+    routes: [{ ...demoRoute, schedules: [{ id: 'SCH-DEMO', label: '', days: ['Monday', 'Wednesday', 'Friday'], startTime: '06:00 AM', endTime: '10:00 AM', active: true, createdAt: '2024-09-01T00:00:00.000Z' }] }],
     weeklySchedule: clone(weeklySchedule),
     // Holidays / suspended pickup dates (none until the admin adds them).
     scheduleExceptions: [],

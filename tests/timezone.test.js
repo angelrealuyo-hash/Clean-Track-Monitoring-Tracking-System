@@ -131,7 +131,8 @@ test('Start Route: allowed at 4:30 AM on a Manila collection day, refused on a M
   assert.ok(run.id.startsWith('RUN-2026-12-02'))
   assert.equal((await act(adm, 'run/end', {})).status, 200)
 
-  // Wednesday 20:30 Manila: still Wednesday.
+  // Wednesday 20:30 Manila: still Wednesday (an evening collection is added for the second trip).
+  assert.equal((await act(adm, 'route/addSchedule', { routeId: 'RT-01', label: 'Evening', days: ['Wednesday'], startTime: '08:00 PM' })).status, 200)
   mock.timers.setTime(AT.wed2030)
   assert.equal((await act(drv, 'run/start', {})).status, 200)
   assert.equal((await act(adm, 'run/end', {})).status, 200)

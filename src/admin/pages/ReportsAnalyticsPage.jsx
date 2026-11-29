@@ -118,7 +118,7 @@ export default function ReportsAnalyticsPage() {
         subtitle="Collection results and resident feedback"
         actions={
           <button type="button" className="ct-btn ct-btn--primary" onClick={exportCsv} disabled={history.length === 0}>
-            <Download size={16} /> Export CSV Report
+            <Download size={16} /> Export Collection Runs (CSV)
           </button>
         }
       />

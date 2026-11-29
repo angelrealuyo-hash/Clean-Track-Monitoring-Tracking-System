@@ -4,7 +4,7 @@ import { useResident } from '../../auth/useAccount.js'
 import { truckDistanceToPurok } from '../../store/selectors.js'
 import { todayISO, todayName } from '../../utils/format.js'
 import { pickupCancelledBy } from '../data/phHolidays.js'
-import { collectionsOn, routeDaysLabel } from '../../store/fleet.js'
+import { collectionsOn, hasNoSchedule, routeDaysLabel } from '../../store/fleet.js'
 
 // Where the (simulated) truck is relative to the signed-in resident's purok,
 // as words and a badge colour. Shared by Home and Track Truck.
@@ -20,6 +20,7 @@ export function useTruckForResident() {
   const todayException = pickupCancelledBy(todayISO(), data.scheduleExceptions)
   const collectionToday = todays.length > 0 && !todayException
   const daysLabel = routeDaysLabel(data.route)
+  const noSchedule = hasNoSchedule(data.route)
   const distance = resident ? truckDistanceToPurok(tracking.route, tracking.state, resident.purok) : { state: 'none' }
   const paused = tracking.state.status === 'paused'
 
@@ -52,5 +53,5 @@ export function useTruckForResident() {
     tone = n <= 2 ? 'green' : 'amber'
   }
 
-  return { ...tracking, data, resident, distance, label, tone, todaysRun, collectionToday, todayException, today, daysLabel }
+  return { ...tracking, data, resident, distance, label, tone, todaysRun, collectionToday, todayException, today, daysLabel, noSchedule }
 }

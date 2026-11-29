@@ -76,9 +76,6 @@ export default function TruckPage() {
         subtitle="The barangay's garbage trucks: one dedicated truck per collection route"
         actions={
           <>
-            <button type="button" className="ct-btn ct-btn--secondary" onClick={() => open('maintenance')}>
-              <Wrench size={16} /> Log Maintenance
-            </button>
             <button type="button" className="ct-btn ct-btn--primary" onClick={() => setModal({ kind: 'add' })}>
               <Plus size={16} /> Add Truck
             </button>

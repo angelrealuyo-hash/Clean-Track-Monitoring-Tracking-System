@@ -38,6 +38,10 @@ async function stopServer() {
 before(async () => {
   delete process.env.SMTP_HOST
   await startServer()
+  // These tests build the schedules themselves: start from a route with none
+  // (a new test database's demo route comes with a sample schedule).
+  const token = (await call('/auth/login', { body: { role: 'admin', identifier: 'admin@cleantrack.gov', password: 'SuperAdmin#2025' } })).json.token
+  assert.equal((await call('/actions', { token, body: { type: 'route/deleteSchedule', payload: { id: 'SCH-DEMO' } } })).status, 200)
 })
 after(async () => {
   await stopServer()

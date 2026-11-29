@@ -8,23 +8,31 @@
 //   GET  /api/events?token=    live "data changed" stream (Server-Sent Events)
 //   GET  /api/admin/email-log  email attempts (admin)
 //   GET  /api/admin/locations  simulated location history (admin; ?truck= for one truck)
-//   POST /api/admin/reset      LOCKED: always refused (Demo Reset would replace real data)
+//   GET  /api/admin/reset      may Demo Reset run here? { allowed, reason }
+//   POST /api/admin/reset      Demo Reset (demo database copies only; see server/demoReset.js)
 import express from 'express'
-import { openDatabase } from './db.js'
+import { DEFAULT_DB_PATH, openDatabase } from './db.js'
 import { createService } from './service.js'
-import { getSecret, hashPassword, signToken, verifyPassword, verifyToken } from './auth.js'
+import { hashPassword, signToken, verifyPassword, verifyToken } from './auth.js'
+import { demoLoginEnabled, passwordFingerprint, passwordProblem, resolveSecret } from './security.js'
+import { createLoginLimiter, lockedMessage } from './loginLimiter.js'
 import { findAccount, getAccountByRef, recentLocations, updateAccount } from './repository.js'
 import { emailLog, emailConfig } from './email.js'
 import { HttpError } from './policy.js'
 import { canViewImage, getImage } from './uploads.js'
+import { CONFIRM_PHRASE, DEMO_BASELINE_PATH, LOCKED_MESSAGE, demoResetStatus, restoreActivity, withBaseline } from './demoReset.js'
 import { demoUsers } from '../src/data/users.js'
 import { normalizePhone } from '../src/utils/validate.js'
 
-export const DEMO_RESET_LOCKED = 'Demo Reset is locked to protect system data. No records were changed.'
+export const DEMO_RESET_LOCKED = LOCKED_MESSAGE
+const RESET_COOLDOWN_MS = 10_000
 
-export function createApi({ db = openDatabase(), tickMs = 15_000 } = {}) {
+// demoReset (tests only): { baselinePath, mainDbPath } for Demo Reset checks.
+export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = createLoginLimiter(), demoReset = {} } = {}) {
+  const demoResetPaths = { baselinePath: demoReset.baselinePath ?? DEMO_BASELINE_PATH, mainDbPath: demoReset.mainDbPath ?? DEFAULT_DB_PATH }
   const service = createService(db)
-  const secret = getSecret(db)
+  // Production refuses to start without a strong CLEANTRACK_SECRET (server/security.js).
+  const secret = resolveSecret(db)
   const api = express.Router()
   api.use(express.json({ limit: '1mb' }))
 
@@ -41,9 +49,12 @@ export function createApi({ db = openDatabase(), tickMs = 15_000 } = {}) {
   const userFromToken = (token) => {
     const payload = verifyToken(secret, token)
     if (!payload) return null
-    // The account must still exist and be active (e.g. a disabled driver).
+    // The account must still exist and be active (e.g. a disabled driver), and
+    // the token must be from its current password: changing a password ends
+    // the account's other sessions.
     const account = getAccountByRef(db, payload.role, payload.refId)
     if (!account || !account.active) return null
+    if (payload.pv !== passwordFingerprint(secret, account.password_hash)) return null
     return { role: payload.role, refId: payload.refId, name: payload.name }
   }
 
@@ -64,7 +75,25 @@ export function createApi({ db = openDatabase(), tickMs = 15_000 } = {}) {
 
   const issue = (role, refId) => {
     const user = { role, refId, name: nameFor(role, refId) }
-    return { token: signToken(secret, user), user: { ...user, ...(role === 'admin' ? { title: demoUsers.admin.title, initials: demoUsers.admin.initials } : {}) } }
+    const account = getAccountByRef(db, role, refId)
+    const pv = passwordFingerprint(secret, account.password_hash)
+    return { token: signToken(secret, { ...user, pv }), user: { ...user, ...(role === 'admin' ? { title: demoUsers.admin.title, initials: demoUsers.admin.initials } : {}) } }
+  }
+
+  // Failed sign-in limits (server/loginLimiter.js). The address is the
+  // connection's (set "trust proxy" in server/index.js behind a proxy).
+  const clientIp = (req) => `ip:${req.ip ?? req.socket?.remoteAddress ?? 'unknown'}`
+  const accountKey = (role, identifier) => {
+    const id = identifier.trim().toLowerCase()
+    // The same resident phone written differently counts as one identifier.
+    return `acct:${role}:${(role === 'resident' && normalizePhone(id)) || id}`
+  }
+  const refuseIfLocked = (res, keys) => {
+    const wait = limiter.retryAfter(keys)
+    if (!wait) return false
+    res.set('Retry-After', String(Math.ceil(wait / 1000)))
+    res.status(429).json({ error: lockedMessage(wait) })
+    return true
   }
 
   // ---------- Auth ----------
@@ -73,10 +102,18 @@ export function createApi({ db = openDatabase(), tickMs = 15_000 } = {}) {
     if (!['admin', 'driver', 'resident'].includes(role) || typeof identifier !== 'string' || typeof password !== 'string')
       return res.status(400).json({ error: 'Enter your sign-in details.' })
     const id = identifier.trim()
+    const keys = { account: accountKey(role, id), ip: clientIp(req) }
+    // Locked (too many failures): refused before the password is checked, with
+    // the same answer whether or not the account exists.
+    if (refuseIfLocked(res, [keys.account, keys.ip])) return
     // Residents may also sign in with their mobile number in any common format.
     const phone = role === 'resident' ? normalizePhone(id) : null
     const account = findAccount(db, role, id.toLowerCase()) ?? (phone ? findAccount(db, role, phone) : null)
-    if (!account || !verifyPassword(password, account.password_hash)) return res.status(401).json({ error: 'Wrong email or password.' })
+    if (!account || password.length > 1024 || !verifyPassword(password, account.password_hash)) {
+      limiter.recordFailure(keys)
+      return res.status(401).json({ error: 'Wrong email or password.' })
+    }
+    limiter.recordSuccess(keys)
     if (!account.active) return res.status(403).json({ error: 'This account is disabled. Please contact the barangay office.' })
     res.json(issue(role, account.ref_id))
   })
@@ -92,15 +129,37 @@ export function createApi({ db = openDatabase(), tickMs = 15_000 } = {}) {
 
   api.get('/me', requireUser(), (req, res) => res.json({ user: req.user }))
 
-  // Change your own password (any role). Requires the current password.
+  // Change your own password (any role). Requires the current password (with
+  // the same attempt limits as sign-in). Other sessions of this account end;
+  // this one continues with the new token returned.
   api.post('/auth/password', requireUser(), (req, res) => {
     const { current, next } = req.body ?? {}
+    const keys = { account: `pw:${req.user.role}:${req.user.refId}`, ip: clientIp(req) }
+    if (refuseIfLocked(res, [keys.account, keys.ip])) return
     const account = getAccountByRef(db, req.user.role, req.user.refId)
-    if (!account || typeof current !== 'string' || !verifyPassword(current, account.password_hash))
+    if (!account || typeof current !== 'string' || current.length > 1024 || !verifyPassword(current, account.password_hash)) {
+      limiter.recordFailure(keys)
       return res.status(400).json({ error: 'Your current password is not correct.' })
-    if (typeof next !== 'string' || next.length < 6) return res.status(400).json({ error: 'Use at least 6 characters for the new password.' })
+    }
+    limiter.recordSuccess(keys)
+    const problem = passwordProblem(next)
+    if (problem) return res.status(400).json({ error: problem.replace('the password', 'the new password') })
+    if (next === current) return res.status(400).json({ error: 'Choose a new password that is different from the current one.' })
     updateAccount(db, req.user.role, req.user.refId, { password_hash: hashPassword(next) })
-    res.json({ ok: true })
+    res.json({ ok: true, token: issue(req.user.role, req.user.refId).token })
+  })
+
+  // Demo sign-in without a password: DEVELOPMENT ONLY, and only when the
+  // server sets CLEANTRACK_DEMO_LOGIN=true (server/security.js). Always off in
+  // production. The demo screens' buttons use it; no password is in the app.
+  const DEMO_REF = { admin: 'ADMIN', driver: demoUsers.driver.id, resident: demoUsers.resident.id }
+  api.get('/auth/demo', (req, res) => res.json({ enabled: demoLoginEnabled() }))
+  api.post('/auth/demo', (req, res) => {
+    if (!demoLoginEnabled()) return res.status(404).json({ error: 'Demo sign-in is turned off.' })
+    const role = req.body?.role
+    const account = DEMO_REF[role] && getAccountByRef(db, role, DEMO_REF[role])
+    if (!account || !account.active) return res.status(404).json({ error: 'The demo account is not available.' })
+    res.json(issue(role, account.ref_id))
   })
 
   // ---------- Data ----------
@@ -146,12 +205,29 @@ export function createApi({ db = openDatabase(), tickMs = 15_000 } = {}) {
     const truck = typeof req.query.truck === 'string' && /^[A-Za-z0-9-]{1,12}$/.test(req.query.truck) ? req.query.truck : null
     res.json({ entries: recentLocations(db, 25, truck) })
   })
-  // Demo Reset is locked: it would replace every record (trucks, routes,
-  // drivers, residents, reports, collection history) with demo data. There is
-  // no reset code on the server any more, so no request can trigger one.
-  // To start over, use a new database file (see README, "Run it").
-  api.post('/admin/reset', requireUser(['admin']), (req, res) => {
-    res.status(403).json({ error: DEMO_RESET_LOCKED })
+  // Demo Reset (server/demoReset.js): only on a marked demo database copy,
+  // never in production or where Supabase/PostgreSQL is configured; checked
+  // here on every request. Locked by default (e.g. the main database).
+  api.get('/admin/reset', requireUser(['admin']), (req, res) => res.json(demoResetStatus(db, demoResetPaths)))
+  let resetRunning = false
+  let lastReset = 0
+  api.post('/admin/reset', requireUser(['admin']), (req, res, next) => {
+    const status = demoResetStatus(db, demoResetPaths)
+    if (!status.allowed) return res.status(403).json({ error: status.reason === LOCKED_MESSAGE ? DEMO_RESET_LOCKED : status.reason })
+    if (req.body?.confirm !== CONFIRM_PHRASE) return res.status(400).json({ error: `Type ${CONFIRM_PHRASE} to confirm the reset.` })
+    // One reset at a time, and not twice in a row by accident.
+    if (resetRunning) return res.status(409).json({ error: 'A reset is already running.' })
+    if (Date.now() - lastReset < RESET_COOLDOWN_MS) return res.status(429).json({ error: 'The demo data was just reset. Please wait a few seconds.' })
+    resetRunning = true
+    try {
+      const counts = withBaseline(db, demoResetPaths.baselinePath, () => service.replaceFromDatabase((d) => restoreActivity(d)))
+      lastReset = Date.now()
+      res.json({ ok: true, restored: counts })
+    } catch (err) {
+      next(err)
+    } finally {
+      resetRunning = false
+    }
   })
 
   // ---------- Errors ----------

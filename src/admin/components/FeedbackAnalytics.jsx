@@ -109,7 +109,7 @@ export default function FeedbackAnalytics({ feedback, runs, residentCount }) {
           <span aria-hidden="true">to</span>
           <input className="ct-input" type="date" aria-label="To date" value={range.to} min={range.from || undefined} onChange={setDate('to')} />
           <button type="button" className="ct-btn ct-btn--secondary" onClick={exportCsv} disabled={s.responses === 0}>
-            <Download size={15} /> Export
+            <Download size={15} /> Export Answers (CSV)
           </button>
         </div>
       </div>
