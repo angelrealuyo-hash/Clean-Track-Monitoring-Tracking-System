@@ -24,8 +24,13 @@ dist-ssr
 
 # Server database (local data; never commit)
 server/data/
-.env
 tests/e2e/screenshots/
+
+# Environment files hold secrets (DATABASE_URL, CLEANTRACK_SECRET, ...): never commit.
+# Only the template .env.example (names, no values) is tracked.
+.env
+.env.*
+!.env.example
 
 # Supabase data exports (contain records and password hashes)
 *.cleantrack-export.sql
