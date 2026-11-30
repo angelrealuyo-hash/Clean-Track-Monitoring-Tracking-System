@@ -25,7 +25,7 @@ let server, base, api, db
 
 async function startServer() {
   db = openDatabase(dbPath)
-  api = createApi({ db, tickMs: 0 })
+  api = await createApi({ db, tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -224,8 +224,8 @@ test('residents see only the truck serving their purok; alerts come from that tr
 
   // "Truck is coming": one message per started truck (TRK-01 is paused on its
   // way, which counts, as before), each only for its own purok.
-  api.service.tick()
-  api.service.tick()
+  await api.service.tick()
+  await api.service.tick()
   const adm = await admin()
   const near = (await state(adm)).notifications.filter((n) => n.kind === 'proximity')
   assert.deepEqual(near.map((n) => `${n.truckId}:${n.zone}`).sort(), ['TRK-01:Purok 1', 'TRK-02:Purok 2', 'TRK-03:Purok 3', 'TRK-04:Purok 4', 'TRK-05:Purok 5', 'TRK-06:Purok 6'])
@@ -247,9 +247,9 @@ test('trucks, routes, crews and every session survive a server restart', async (
     s.drivers.map((d) => [d.id, d.truckId, d.shift]),
     before.drivers.map((d) => [d.id, d.truckId, d.shift]),
   )
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM truck_sessions').get().n, 7)
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM truck_sessions').get().n, 7)
   // The database itself refuses a route on two trucks.
-  assert.throws(() => db.prepare("UPDATE trucks SET route_id = (SELECT route_id FROM trucks WHERE id = 'TRK-02') WHERE id = 'TRK-03'").run(), /UNIQUE/)
+  assert.throws(() => db.raw.prepare("UPDATE trucks SET route_id = (SELECT route_id FROM trucks WHERE id = 'TRK-02') WHERE id = 'TRK-03'").run(), /UNIQUE/)
 })
 
 test('no six-truck limit: up to 50 trucks can be registered', async () => {

@@ -22,7 +22,7 @@ let server, base, api, db
 
 async function startServer() {
   db = openDatabase(dbPath)
-  api = createApi({ db, tickMs: 0 })
+  api = await createApi({ db, tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -232,7 +232,7 @@ test('delete refuses the service truck and trucks with run history', async () =>
   assert.equal((await act(adm, 'truck/delete', { id: 'TRK-03' })).status, 404)
   const s = await state(adm)
   assert.deepEqual(s.reserveTrucks.map((t) => t.id), ['TRK-02'])
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM maintenance_records WHERE truck_id = 'TRK-03'").get().n, 0)
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM maintenance_records WHERE truck_id = 'TRK-03'").get().n, 0)
 })
 
 test('trucks are saved in the database and survive a server restart', async () => {

@@ -56,7 +56,7 @@ Pickup reminders go out from 12 hours before a route's first collection (a colle
 evening before) and the Pick Up Check an hour before, each only to that route's residents (in-app and email). Live
 Tracking shows every truck on one map; Reports & Analytics filter by route, truck, date and collection run.
 
-**Database:** SQLite today; a tested path to Supabase PostgreSQL is ready (see `docs/SUPABASE.md`).
+**Database:** SQLite by default; PostgreSQL (e.g. Supabase) when the server sets `DATABASE_URL` (see `docs/SUPABASE.md`).
 
 ## Run it
 
@@ -82,6 +82,7 @@ Tests:
 
 ```bash
 npm test                          # unit + API tests (temporary in-memory database)
+npm run test:pg                   # the same server on a throwaway local PostgreSQL (Docker; removed afterwards)
 npx playwright install chromium   # once, for the browser test
 npm run test:e2e                  # full workflow in a real browser (temporary database; run on Mon/Wed/Fri)
 npm run lint
@@ -128,8 +129,10 @@ Copy `.env.example` to `.env`. Nothing is required for development; production n
 |---|---|
 | `PORT` | Port for `npm start` (default 3000) |
 | `DB_PATH` | SQLite file (default `server/data/cleantrack.db`) |
-| `CLEANTRACK_SECRET` | Secret for sign-in tokens. Required in production (32+ random characters); see Security settings |
-| `CLEANTRACK_ADMIN_PASSWORD`, `CLEANTRACK_ADMIN_EMAIL` | Admin account for a new, empty production database (password 12+ characters) |
+| `DATABASE_URL` | PostgreSQL instead of SQLite (server-only; schema deployed by Supabase, checked by the server; `npm run db:status` shows it) |
+| `CLEANTRACK_SECRET` | Secret for sign-in tokens. Required in production, on PostgreSQL and in demo mode (32+ random characters); see Security settings |
+| `CLEANTRACK_ADMIN_PASSWORD`, `CLEANTRACK_ADMIN_EMAIL` | Admin account for a new, empty production / PostgreSQL / demo-mode database (password 12+ characters, never a public demo password) |
+| `CLEANTRACK_DEMO_MODE` | `true` for the deployed defense demo: PostgreSQL's rules (12+ character passwords, public demo passwords refused, no password-free sign-in) |
 | `CLEANTRACK_DEMO_RESET` | `true` allows Demo Reset, on a demo copy only (`npm run dev:demo` sets it; never in production) |
 | `CLEANTRACK_DEMO_LOGIN` | `true` shows demo sign-in buttons in `npm run dev` only (never in production) |
 | `CLEANTRACK_TRUST_PROXY` | Trust the reverse proxy's client address (production behind a proxy only) |
@@ -164,7 +167,9 @@ it as locked.
 
 ## How it works
 
-- **Server** (`server/`): Express API + SQLite. Tables are created by `server/migrations/001_init.sql`.
+- **Server** (`server/`): Express API + SQLite or PostgreSQL through one adapter (`server/db.js`). SQLite tables are
+  created by `server/migrations/` when the server opens the file; PostgreSQL uses `supabase/migrations/`, deployed
+  only by Supabase (the server checks Supabase's migration history and never changes the schema).
   Demo data is added only to an empty database. **Demo Reset** works only on a demo copy (see "Demo Reset" below);
   on the main database it is locked and the server refuses `POST /api/admin/reset`.
 - **Time zone**: every "today", weekday and clock time (collection days, Start Route, reminders, Pick Up Check) is

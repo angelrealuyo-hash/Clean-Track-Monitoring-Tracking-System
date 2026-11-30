@@ -15,7 +15,7 @@ let server, base, api, db
 before(async () => {
   delete process.env.SMTP_HOST
   db = openDatabase(':memory:')
-  api = createApi({ db, tickMs: 0 })
+  api = await createApi({ db, tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -57,7 +57,7 @@ test('the office sets a new password for a resident; old password and old sessio
   assert.equal(ok.status, 200)
   assert.ok(!JSON.stringify(ok.json).includes('Fresh-Start-1'), 'the password is not sent back')
   assert.ok(ok.json.version > versionBefore)
-  const saved = JSON.stringify(db.prepare('SELECT * FROM meta').all()) + JSON.stringify(db.prepare('SELECT * FROM residents').all())
+  const saved = JSON.stringify(db.raw.prepare('SELECT * FROM meta').all()) + JSON.stringify(db.raw.prepare('SELECT * FROM residents').all())
   assert.ok(!saved.includes('Fresh-Start-1'), 'the password is not stored in the shared data')
 
   assert.equal((await call('/state', { token: resident })).status, 401, "the resident's old session ended")

@@ -15,7 +15,7 @@ mock.timers.enable({ apis: ['Date'], now: manilaMoment('2026-12-01', '09:00') })
 let server, base, api
 before(async () => {
   delete process.env.SMTP_HOST
-  api = createApi({ db: openDatabase(':memory:'), tickMs: 0 })
+  api = await createApi({ db: openDatabase(':memory:'), tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -41,10 +41,10 @@ const ok = async (promise, label) => {
   assert.equal(r.status, 200, `${label}: ${JSON.stringify(r.json)}`)
   return r.json.data
 }
-const tickAt = (iso, hhmm) => {
+const tickAt = async (iso, hhmm) => {
   const t = manilaMoment(iso, hhmm)
   mock.timers.setTime(t)
-  api.service.tick(t)
+  await api.service.tick(t)
 }
 const ctx = {}
 
@@ -76,16 +76,16 @@ test('setup: two routes with their own trucks, schedules and residents', async (
 const notes = async (token, prefix) => (await call('/state', { token })).json.data.notifications.filter((n) => n.key?.startsWith(prefix)).map((n) => n.key)
 
 test('reminders: the before-dawn route is told the evening before; each route only its own residents', async () => {
-  tickAt('2026-12-01', '15:00') // Tuesday 3 PM: nothing yet
+  await tickAt('2026-12-01', '15:00') // Tuesday 3 PM: nothing yet
   assert.deepEqual(await notes(ctx.ben, 'schedule-'), [])
-  tickAt('2026-12-01', '16:30') // Tuesday 4:30 PM: 12 h before Route Two's 04:00 AM
+  await tickAt('2026-12-01', '16:30') // Tuesday 4:30 PM: 12 h before Route Two's 04:00 AM
   assert.deepEqual(await notes(ctx.ben, 'schedule-'), [`schedule-2026-12-02-${ctx.rt2}`])
   assert.deepEqual(await notes(ctx.cy, 'schedule-'), [`schedule-2026-12-02-${ctx.rt2}`], 'no route chosen: follows their purok truck')
   assert.deepEqual(await notes(ctx.ana, 'schedule-'), [], "RT-01's evening collection is not announced yet")
   const benNote = (await call('/state', { token: ctx.ben })).json.data.notifications.find((n) => n.key?.startsWith('schedule-'))
   assert.match(benNote.title, /Garbage pickup tomorrow, From 04:00 AM/)
 
-  tickAt('2026-12-02', '08:30') // Wednesday 8:30 AM: 12 h before RT-01's 8:00 PM
+  await tickAt('2026-12-02', '08:30') // Wednesday 8:30 AM: 12 h before RT-01's 8:00 PM
   assert.deepEqual(await notes(ctx.ana, 'schedule-'), ['schedule-2026-12-02-RT-01'])
   assert.ok(!(await notes(ctx.ben, 'schedule-')).includes('schedule-2026-12-02-RT-01'), 'Route Two residents do not get RT-01 reminders')
 
@@ -99,11 +99,11 @@ test('reminders: the before-dawn route is told the evening before; each route on
 })
 
 test('Pick Up Check: on the collection day, an hour before, per route', async () => {
-  tickAt('2026-12-02', '02:30') // before Route Two's 03:00 check... (already Wednesday)
-  tickAt('2026-12-02', '03:05')
+  await tickAt('2026-12-02', '02:30') // before Route Two's 03:00 check... (already Wednesday)
+  await tickAt('2026-12-02', '03:05')
   assert.deepEqual(await notes(ctx.ben, 'pickup-check-'), [`pickup-check-2026-12-02-${ctx.rt2}`])
   assert.deepEqual(await notes(ctx.ana, 'pickup-check-'), [])
-  tickAt('2026-12-02', '19:05')
+  await tickAt('2026-12-02', '19:05')
   assert.deepEqual(await notes(ctx.ana, 'pickup-check-'), ['pickup-check-2026-12-02-RT-01'])
   // Answering marks that route's check read.
   await ok(act(ctx.ana, 'feedback/submit', { willDispose: true }), 'answer')

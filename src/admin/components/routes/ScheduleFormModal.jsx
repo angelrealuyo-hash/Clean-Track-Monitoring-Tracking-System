@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CalendarClock } from 'lucide-react'
+import { CalendarClock, Check } from 'lucide-react'
 import Modal from '../../../components/Modal.jsx'
 import Field from '../../../components/Field.jsx'
 import { WEEK_DAYS } from '../../../data/schedule.js'
@@ -20,6 +20,9 @@ export default function ScheduleFormModal({ route, schedule, onSave, onClose }) 
   const [errors, setErrors] = useState({})
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
   const toggleDay = (day) => setForm((f) => ({ ...f, days: f.days.includes(day) ? f.days.filter((d) => d !== day) : [...f.days, day] }))
+  // "Entire week": one tap selects every day; tapping it again clears them.
+  const everyDay = WEEK_DAYS.every((d) => form.days.includes(d))
+  const toggleWeek = () => setForm((f) => ({ ...f, days: everyDay ? [] : [...WEEK_DAYS] }))
 
   function submit(e) {
     e.preventDefault()
@@ -60,10 +63,21 @@ export default function ScheduleFormModal({ route, schedule, onSave, onClose }) 
         <Field label="Label" htmlFor="rs-label" hint="Optional, e.g. Early Morning or Evening" className="is-wide">
           <input id="rs-label" className="ct-input" maxLength={40} value={form.label} onChange={set('label')} />
         </Field>
-        <Field label="Collection Days" required error={errors.days} className="is-wide">
+        <Field
+          label="Collection Days"
+          required
+          error={errors.days}
+          className="is-wide"
+          aside={
+            <button type="button" className="route-days__all" aria-pressed={everyDay} onClick={toggleWeek}>
+              {everyDay && <Check size={13} strokeWidth={2.5} aria-hidden="true" />}
+              Entire week
+            </button>
+          }
+        >
           <div className="route-days" role="group" aria-label="Collection days">
             {WEEK_DAYS.map((day) => (
-              <label key={day} className="ct-checkbox">
+              <label key={day} className="ct-checkbox route-day">
                 <input type="checkbox" checked={form.days.includes(day)} onChange={() => toggleDay(day)} />
                 {day}
               </label>

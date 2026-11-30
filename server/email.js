@@ -43,16 +43,16 @@ export function setTransportForTests(fake) {
 }
 
 /** Adds an email to the log. Returns false if this event was already queued. */
-export function queueEmail(db, { eventKey, to, subject, body, relatedType = null, relatedId = null }) {
+export async function queueEmail(db, { eventKey, to, subject, body, relatedType = null, relatedId = null }) {
   if (!to || !SAFE_EMAIL.test(to)) return false
   const now = new Date().toISOString()
   const status = emailConfig().configured ? 'queued' : 'not_configured'
-  const res = db
-    .prepare(
-      `INSERT OR IGNORE INTO email_log (event_key, recipient, subject, body, status, attempts, related_type, related_id, created_at, updated_at, next_attempt_at)
-       VALUES (?,?,?,?,?,0,?,?,?,?,?)`,
-    )
-    .run(eventKey, to, subject, body, status, relatedType, relatedId, now, now, now)
+  // An event already in the log is skipped (works on SQLite and PostgreSQL).
+  const res = await db.run(
+    `INSERT INTO email_log (event_key, recipient, subject, body, status, attempts, related_type, related_id, created_at, updated_at, next_attempt_at)
+     VALUES (?,?,?,?,?,0,?,?,?,?,?) ON CONFLICT (event_key) DO NOTHING`,
+    [eventKey, to, subject, body, status, relatedType, relatedId, now, now, now],
+  )
   return res.changes > 0
 }
 
@@ -61,39 +61,38 @@ export async function processQueue(db) {
   const t = getTransport()
   if (!t) return { sent: 0, failed: 0 }
   const now = new Date().toISOString()
-  const due = db
-    .prepare(
-      `SELECT * FROM email_log WHERE (status = 'queued' OR (status = 'failed' AND attempts < ?)) AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT 20`,
-    )
-    .all(MAX_ATTEMPTS, now)
+  const due = await db.all(
+    `SELECT * FROM email_log WHERE (status = 'queued' OR (status = 'failed' AND attempts < ?)) AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT 20`,
+    [MAX_ATTEMPTS, now],
+  )
   let sent = 0
   let failed = 0
   for (const row of due) {
     const attempts = row.attempts + 1
     try {
       const info = await t.sendMail({ from: process.env.MAIL_FROM, to: row.recipient, subject: row.subject, text: row.body })
-      db.prepare("UPDATE email_log SET status = 'sent', attempts = ?, provider_response = ?, last_error = NULL, updated_at = ?, next_attempt_at = NULL WHERE id = ?").run(
+      await db.run("UPDATE email_log SET status = 'sent', attempts = ?, provider_response = ?, last_error = NULL, updated_at = ?, next_attempt_at = NULL WHERE id = ?", [
         attempts,
         String(info?.response ?? info?.messageId ?? 'accepted'),
         new Date().toISOString(),
         row.id,
-      )
+      ])
       sent++
     } catch (err) {
       const delay = RETRY_DELAYS_MS[attempts - 1]
-      db.prepare("UPDATE email_log SET status = 'failed', attempts = ?, last_error = ?, updated_at = ?, next_attempt_at = ? WHERE id = ?").run(
+      await db.run("UPDATE email_log SET status = 'failed', attempts = ?, last_error = ?, updated_at = ?, next_attempt_at = ? WHERE id = ?", [
         attempts,
         String(err?.message ?? err).slice(0, 500),
         new Date().toISOString(),
         delay ? new Date(Date.now() + delay).toISOString() : null,
         row.id,
-      )
+      ])
       failed++
     }
   }
   return { sent, failed }
 }
 
-export function emailLog(db, limit = 100) {
-  return db.prepare('SELECT id, event_key, recipient, subject, status, attempts, last_error, provider_response, related_type, related_id, created_at, updated_at FROM email_log ORDER BY id DESC LIMIT ?').all(limit)
+export async function emailLog(db, limit = 100) {
+  return db.all('SELECT id, event_key, recipient, subject, status, attempts, last_error, provider_response, related_type, related_id, created_at, updated_at FROM email_log ORDER BY id DESC LIMIT ?', [limit])
 }

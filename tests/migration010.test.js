@@ -17,7 +17,7 @@ import { withoutLegacy } from '../src/store/fleet.js'
 const MIGRATIONS = join(import.meta.dirname, '../server/migrations')
 const dir = mkdtempSync(join(tmpdir(), 'cleantrack-m010-'))
 after(() => rmSync(dir, { recursive: true, force: true }))
-const rows = (db, sql) => db.prepare(sql).all().map((r) => ({ ...r }))
+const rows = (db, sql) => (db.raw ?? db).prepare(sql).all().map((r) => ({ ...r }))
 
 // Migrations 001-009 only: the state of every install before this change.
 function pre010Database(path) {
@@ -94,25 +94,25 @@ function assertOriginalDataKept(db, before, { skip = [], afterSave = false } = {
     if (skip.includes(table)) continue
     const cols = afterSave ? b.cols.filter((c) => c !== AUTO_IDS[table]) : b.cols
     const hash = (list) => createHash('sha256').update(list.map((r) => JSON.stringify(cols.map((c) => r[c]))).sort().join('\n')).digest('hex')
-    const now = db.prepare(`SELECT * FROM "${table}"`).all()
+    const now = (db.raw ?? db).prepare(`SELECT * FROM "${table}"`).all()
     assert.equal(now.length, b.rows.length, `${table}: row count`)
     assert.equal(hash(now), hash(b.rows), `${table}: contents`)
   }
 }
 
-test('010 keeps every record, adds empty links, and guesses nothing', () => {
+test('010 keeps every record, adds empty links, and guesses nothing', async () => {
   const path = join(dir, 'pre010.db')
   const old = pre010Database(path)
   addData(old)
   const before = snapshot(old)
   old.close()
 
-  const db = openDatabase(path) // applies 010 only
-  assert.deepEqual(rows(db, "SELECT name FROM schema_migrations WHERE name >= '010'").map((r) => r.name), ['010_route_schedules.sql'])
+  const db = openDatabase(path) // applies 010 (and the later 011)
+  assert.deepEqual(rows(db, "SELECT name FROM schema_migrations WHERE name >= '010'").map((r) => r.name), ['010_route_schedules.sql', '011_order_columns.sql'])
   assertOriginalDataKept(db, before, { skip: ['schema_migrations'] })
 
   // New table, empty: no schedule is invented, not even for the demo route.
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM route_schedules').get().n, 0)
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM route_schedules').get().n, 0)
   // New columns: empty, except feedback already linked to a run (a recorded fact).
   assert.deepEqual(rows(db, 'SELECT id, route_id FROM residents'), [{ id: 'RES-402', route_id: null }], 'the resident is not given a route')
   assert.deepEqual(rows(db, 'SELECT id, schedule_id FROM collection_runs'), [{ id: 'RUN-2026-11-25-01', schedule_id: null }])
@@ -123,10 +123,10 @@ test('010 keeps every record, adds empty links, and guesses nothing', () => {
     { id: 'FB-RES-402-2026-11-25', route_id: 'RT-01' },
   ])
   for (const index of ['route_schedules_route', 'residents_route', 'collection_runs_one_per_schedule_day'])
-    assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(index), index)
+    assert.ok(db.raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(index), index)
 
   // The app reads the migrated data; old records simply have no schedule/route.
-  const s = loadState(db)
+  const s = await loadState(db)
   assert.deepEqual(s.trucks.map((t) => [t.id, t.routeId, t.driverId]), [['TRK-01', 'RT-01', 'DRV-01'], ['TRK-02', null, null], ['TRK-03', null, null], ['TRK-04', null, null], ['TRK-05', null, null]])
   assert.deepEqual(s.routes.map((r) => [r.id, r.stops.length, r.schedules]), [['RT-01', 3, []]])
   assert.equal(s.residents[0].routeId, null)
@@ -138,30 +138,30 @@ test('010 keeps every record, adds empty links, and guesses nothing', () => {
   assert.equal(s.truck.id, 'TRK-01', 'older screens: unchanged')
 
   // Saving and loading again changes nothing.
-  saveState(db, s)
-  const again = loadState(db)
+  await saveState(db, s)
+  const again = await loadState(db)
   const strip = (x) => {
     const { version: _v, savedAt: _s, ...rest } = withoutLegacy(x)
     return rest
   }
   assert.deepEqual(strip(again), strip(s))
   assertOriginalDataKept(db, before, { skip: ['schema_migrations', 'meta'], afterSave: true })
-  db.close()
+  db.raw.close()
 
   // Opening again does not apply 010 a second time.
   const reopened = openDatabase(path)
-  assert.equal(reopened.prepare("SELECT COUNT(*) n FROM schema_migrations WHERE name = '010_route_schedules.sql'").get().n, 1)
-  reopened.close()
+  assert.equal(reopened.raw.prepare("SELECT COUNT(*) n FROM schema_migrations WHERE name = '010_route_schedules.sql'").get().n, 1)
+  reopened.raw.close()
 })
 
-test('010 on an empty database, then demo data is added as before', () => {
+test('010 on an empty database, then demo data is added as before', async () => {
   const db = openDatabase(join(dir, 'empty.db'))
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM route_schedules').get().n, 0)
-  const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name)
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM route_schedules').get().n, 0)
+  const cols = (t) => db.raw.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name)
   assert.ok(cols('residents').includes('route_id'))
   assert.ok(cols('collection_runs').includes('schedule_id'))
   assert.ok(['route_id', 'truck_id', 'run_id'].every((c) => cols('reports').includes(c)))
   assert.ok(cols('collection_feedback').includes('route_id'))
   assert.ok(cols('notifications').includes('route_id'))
-  db.close()
+  db.raw.close()
 })

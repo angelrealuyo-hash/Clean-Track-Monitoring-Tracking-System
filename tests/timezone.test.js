@@ -96,7 +96,7 @@ let server, base, api
 before(async () => {
   delete process.env.SMTP_HOST
   mock.timers.enable({ apis: ['Date'], now: AT.wed0430 })
-  api = createApi({ db: openDatabase(':memory:'), tickMs: 0 })
+  api = await createApi({ db: openDatabase(':memory:'), tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -150,21 +150,21 @@ test('pickup reminder and Pick Up Check use the Manila date and Manila clock', a
 
   // Thursday 04:30 Manila (Wednesday in UTC): no reminder for either day.
   mock.timers.setTime(AT.thu0430)
-  api.service.tick(AT.thu0430)
+  await api.service.tick(AT.thu0430)
   assert.ok(!(await keys()).some((k) => k.startsWith('schedule-2026-12-0')), 'no reminder on a Manila Thursday')
 
   // Wednesday 9 Dec, 04:30 Manila: reminder for the 9th; the Pick Up Check
   // waits until 05:00 Manila (one hour before the 06:00 AM window).
   const wed = manilaMoment('2026-12-09', '04:30')
   mock.timers.setTime(wed)
-  api.service.tick(wed)
+  await api.service.tick(wed)
   let k = await keys()
   assert.ok(k.includes('schedule-2026-12-09-RT-01'), 'reminder for the Manila date (per route)')
   assert.ok(!k.some((x) => x.startsWith('pickup-check-2026-12-09')), 'Pick Up Check not before 05:00 Manila')
 
   const five = manilaMoment('2026-12-09', '05:00')
   mock.timers.setTime(five)
-  api.service.tick(five)
+  await api.service.tick(five)
   k = await keys()
   assert.ok(k.includes('pickup-check-2026-12-09-RT-01'), 'Pick Up Check at 05:00 Manila (per route)')
   assert.ok(!k.some((x) => x.startsWith('schedule-2026-12-08') || x.startsWith('pickup-check-2026-12-08')), 'nothing under the UTC date')

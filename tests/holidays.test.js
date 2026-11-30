@@ -82,7 +82,7 @@ test('resident calendar: exclamation status on holidays of any weekday; saved an
 // ---------- Server: no reminder, no Pick Up Check, no answers on a holiday ----------
 let server, base, api
 before(async () => {
-  api = createApi({ db: openDatabase(':memory:'), tickMs: 0 })
+  api = await createApi({ db: openDatabase(':memory:'), tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -97,14 +97,14 @@ const call = async (path, { token, body } = {}) => {
   return { status: res.status, json: await res.json().catch(() => null) }
 }
 // Keys carry the route (e.g. pickup-check-2026-12-28-RT-01): count by date prefix.
-const count = (key) => api.db.prepare("SELECT count(*) n FROM notifications WHERE key LIKE ? || '%'").get(key).n
+const count = (key) => api.db.raw.prepare("SELECT count(*) n FROM notifications WHERE key LIKE ? || '%'").get(key).n
 
 test('server: Christmas Day (Friday) has no reminder, no Pick Up Check and refuses answers', async () => {
   const adm = (await call('/auth/login', { body: { role: 'admin', identifier: 'admin@cleantrack.gov', password: 'SuperAdmin#2025' } })).json.token
   const res = (await call('/auth/login', { body: { role: 'resident', identifier: 'maria.santos@email.com', password: 'resident123' } })).json.token
   await call('/actions', { token: adm, body: { type: 'schedule/update', payload: { day: 'Friday', patch: { window: '12:00 AM - 11:00 PM' } } } })
   await call('/actions', { token: adm, body: { type: 'schedule/update', payload: { day: 'Monday', patch: { window: '12:00 AM - 11:00 PM' } } } })
-  api.service.tick()
+  await api.service.tick()
   assert.equal(count('pickup-check-2026-12-25'), 0)
   assert.equal(count('schedule-2026-12-25'), 0)
   const answer = await call('/actions', { token: res, body: { type: 'feedback/submit', payload: { willDispose: true } } })
@@ -113,7 +113,7 @@ test('server: Christmas Day (Friday) has no reminder, no Pick Up Check and refus
 
   // The next Monday is a normal pickup day again.
   mock.timers.setTime(MONDAY_AFTER.getTime())
-  api.service.tick()
+  await api.service.tick()
   assert.equal(count('pickup-check-2026-12-28'), 1)
   assert.equal(count('schedule-2026-12-28'), 1)
   assert.equal((await call('/actions', { token: res, body: { type: 'feedback/submit', payload: { willDispose: true } } })).status, 200)

@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
-import { openDatabase } from '../server/db.js'
+import { openDatabase, sqliteAdapter } from '../server/db.js'
 import { createApi } from '../server/app.js'
 import { signToken } from '../server/auth.js'
 import { resolveSecret } from '../server/security.js'
@@ -33,7 +33,7 @@ async function startServer(env = {}) {
   Object.assign(process.env, env)
   delete process.env.SMTP_HOST
   const db = openDatabase(join(dir, `${randomBytes(6).toString('hex')}.db`))
-  const api = createApi({ db, tickMs: 0 })
+  const api = await createApi({ db, tickMs: 0 })
   const app = express()
   app.set('trust proxy', true)
   app.use('/api', api.router)
@@ -50,7 +50,10 @@ async function startServer(env = {}) {
     return { status: res.status, headers: res.headers, json: await res.json().catch(() => null) }
   }
   const login = (role, identifier, password, ip) => call('/auth/login', { body: { role, identifier, password }, ip })
-  const close = () => new Promise((r) => { api.close(); server.close(r) })
+  const close = async () => {
+    await new Promise((r) => server.close(r))
+    await api.close()
+  }
   return { api, db, call, login, close }
 }
 
@@ -156,37 +159,38 @@ test('change password: current password required and limited; other sessions end
   assert.equal((await srv.login(...DRIVER, '10.5.0.3')).status, 401, 'old password no longer works')
   assert.equal((await srv.login('driver', DRIVER[1], 'newpass1', '10.5.0.3')).status, 200)
   // Passwords are stored hashed (scrypt), never as given.
-  const stored = srv.db.prepare("SELECT password_hash FROM accounts WHERE ref_id = 'DRV-01'").get().password_hash
+  const stored = srv.db.raw.prepare("SELECT password_hash FROM accounts WHERE ref_id = 'DRV-01'").get().password_hash
   assert.match(stored, /^scrypt:[0-9a-f]{32}:[0-9a-f]{128}$/)
   mock.timers.setTime(T0)
 })
 
 test('tokens not tied to the current password (older tokens) are refused', async () => {
-  const secret = srv.db.prepare("SELECT value FROM meta WHERE key = 'token_secret'").get().value
+  const secret = srv.db.raw.prepare("SELECT value FROM meta WHERE key = 'token_secret'").get().value
   const legacy = signToken(secret, { role: 'admin', refId: 'ADMIN', name: 'x' })
   assert.equal((await srv.call('/state', { token: legacy })).status, 401)
 })
 
-test('token secret: production requires a strong CLEANTRACK_SECRET; development keeps its stored one', () => {
-  const db = new DatabaseSync(':memory:')
-  db.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+test('token secret: production requires a strong CLEANTRACK_SECRET; development keeps its stored one', async () => {
+  const raw = new DatabaseSync(':memory:')
+  raw.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+  const db = sqliteAdapter(raw)
   const quiet = { warn: () => {} }
   try {
     process.env.NODE_ENV = 'production'
     delete process.env.CLEANTRACK_SECRET
-    assert.throws(() => resolveSecret(db, quiet), /CLEANTRACK_SECRET is not set/)
+    await assert.rejects(() => resolveSecret(db, quiet), /CLEANTRACK_SECRET is not set/)
     for (const weak of ['short-secret', 'change-me-to-a-long-random-string']) {
       process.env.CLEANTRACK_SECRET = weak
-      assert.throws(() => resolveSecret(db, quiet), (err) => /too short or a placeholder/.test(err.message) && !err.message.includes(weak), 'the value is never printed')
+      await assert.rejects(() => resolveSecret(db, quiet), (err) => /too short or a placeholder/.test(err.message) && !err.message.includes(weak), 'the value is never printed')
     }
     const good = randomBytes(32).toString('hex')
     process.env.CLEANTRACK_SECRET = good
-    assert.equal(resolveSecret(db, quiet), good)
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM meta').get().n, 0, 'production never stores a fallback secret')
+    assert.equal(await resolveSecret(db, quiet), good)
+    assert.equal(raw.prepare('SELECT COUNT(*) n FROM meta').get().n, 0, 'production never stores a fallback secret')
     process.env.NODE_ENV = 'test'
     delete process.env.CLEANTRACK_SECRET
-    const first = resolveSecret(db, quiet)
-    assert.equal(resolveSecret(db, quiet), first, 'development: the stored secret stays the same (sessions survive)')
+    const first = await resolveSecret(db, quiet)
+    assert.equal(await resolveSecret(db, quiet), first, 'development: the stored secret stays the same (sessions survive)')
   } finally {
     restoreEnv()
   }
@@ -194,14 +198,14 @@ test('token secret: production requires a strong CLEANTRACK_SECRET; development 
 
 test('a new production database gets only an admin account from the environment, no demo accounts', async () => {
   const prodSecret = randomBytes(32).toString('hex')
-  assert.throws(() => createApi({ db: (process.env.NODE_ENV = 'production', process.env.CLEANTRACK_SECRET = prodSecret, openDatabase(join(dir, 'prod-nopw.db'))), tickMs: 0 }), /CLEANTRACK_ADMIN_PASSWORD/)
+  await assert.rejects(() => createApi({ db: (process.env.NODE_ENV = 'production', process.env.CLEANTRACK_SECRET = prodSecret, openDatabase(join(dir, 'prod-nopw.db'))), tickMs: 0 }), /CLEANTRACK_ADMIN_PASSWORD/)
   restoreEnv()
   const prod = await startServer({ NODE_ENV: 'production', CLEANTRACK_SECRET: prodSecret, CLEANTRACK_ADMIN_PASSWORD: 'Barangay-Admin-2026!', CLEANTRACK_DEMO_LOGIN: 'true' })
   try {
     assert.equal((await prod.login('admin', 'admin@cleantrack.gov', 'Barangay-Admin-2026!', '10.6.0.1')).status, 200)
     assert.equal((await prod.login(...ADMIN, '10.6.0.2')).status, 401, 'the public demo password does not exist here')
     assert.equal((await prod.login(...DRIVER, '10.6.0.3')).status, 401, 'no demo driver account')
-    assert.equal(prod.db.prepare('SELECT COUNT(*) n FROM accounts').get().n, 1)
+    assert.equal(prod.db.raw.prepare('SELECT COUNT(*) n FROM accounts').get().n, 1)
     assert.deepEqual((await prod.call('/auth/demo')).json, { enabled: false }, 'demo sign-in is off in production even if the flag is set')
     assert.equal((await prod.call('/auth/demo', { body: { role: 'admin' } })).status, 404)
   } finally {

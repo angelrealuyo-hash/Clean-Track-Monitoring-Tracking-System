@@ -11,7 +11,7 @@ mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00') })
 let server, base, api
 before(async () => {
   delete process.env.SMTP_HOST
-  api = createApi({ db: openDatabase(':memory:'), tickMs: 0 })
+  api = await createApi({ db: openDatabase(':memory:'), tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -111,10 +111,10 @@ test('full workflow persists in the database and is shared across roles', async 
   assert.equal((await call('/state', { token: res })).json.data.notifications.find((n) => n.id === note.id).read, true)
 
   // Stored in the database tables (not just memory).
-  const row = api.db.prepare("SELECT recorded_by, recorded_by_name, bags FROM collection_records WHERE stop_id = 'STP-02'").get()
+  const row = api.db.raw.prepare("SELECT recorded_by, recorded_by_name, bags FROM collection_records WHERE stop_id = 'STP-02'").get()
   assert.deepEqual({ ...row }, { recorded_by: 'driver', recorded_by_name: 'Carlos Ortiz', bags: null }, 'drivers no longer record bag counts')
-  assert.equal(api.db.prepare('SELECT status FROM reports WHERE id = ?').get(mine.id).status, 'resolved')
-  assert.ok(api.db.prepare("SELECT count(*) n FROM location_history WHERE source = 'SIMULATED'").get().n > 0, 'simulated location logged')
+  assert.equal(api.db.raw.prepare('SELECT status FROM reports WHERE id = ?').get(mine.id).status, 'resolved')
+  assert.ok(api.db.raw.prepare("SELECT count(*) n FROM location_history WHERE source = 'SIMULATED'").get().n > 0, 'simulated location logged')
 })
 
 test('conflicts are prevented', async () => {
@@ -133,9 +133,9 @@ test('emails are logged honestly when SMTP is not configured; duplicates prevent
   assert.equal(json.config.configured, false)
   const entry = json.entries.find((e) => e.subject.includes('Truck late'))
   assert.equal(entry.status, 'not_configured', 'never reported as sent')
-  api.service.tick()
-  api.service.tick()
-  const n = api.db.prepare("SELECT count(*) n FROM notifications WHERE kind = 'schedule'").get().n
+  await api.service.tick()
+  await api.service.tick()
+  const n = api.db.raw.prepare("SELECT count(*) n FROM notifications WHERE kind = 'schedule'").get().n
   assert.ok(n <= 1, 'pickup reminder created at most once per day')
 })
 

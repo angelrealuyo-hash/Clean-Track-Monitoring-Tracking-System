@@ -41,7 +41,7 @@ export default function RouteSchedulesCard({ route }) {
     })
 
   return (
-    <article className="ct-card" aria-label="Route collection schedules">
+    <article className="ct-card route-schedules-card" aria-label="Route collection schedules">
       <div className="ct-card__header">
         <div>
           <h2>Collection Schedules · {route.name}</h2>

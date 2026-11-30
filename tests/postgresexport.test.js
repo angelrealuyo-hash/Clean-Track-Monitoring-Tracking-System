@@ -24,10 +24,10 @@ test('values become safe SQL literals', () => {
   assert.throws(() => sqlLiteral(Number.NaN))
 })
 
-test('the export holds every table, refuses a non-empty target, and checks row counts', () => {
+test('the export holds every table, refuses a non-empty target, and checks row counts', async () => {
   const path = join(dir, 'source.db')
-  const api = createApi({ db: openDatabase(path), tickMs: 0 }) // seeds the demo data
-  api.close()
+  const api = await createApi({ db: openDatabase(path), tickMs: 0 }) // seeds the demo data
+  await api.close()
   const { sql, counts } = exportSql(path)
   assert.equal(Object.keys(counts).length, 28, 'all tables, including route_schedules (migration 010)')
   assert.ok(counts.trucks >= 1 && counts.accounts >= 3 && counts.routes >= 1)
