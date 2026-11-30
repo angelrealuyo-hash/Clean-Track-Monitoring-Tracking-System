@@ -145,10 +145,108 @@
   min-width: 180px;
 }
 
+/* Schedule form: the seven days as an even grid of tappable boxes
+   (Mon-Thu / Fri-Sun; two columns on narrow screens). */
 .route-days {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.route-day {
+  align-items: center;
+  padding: 9px 10px;
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius-sm);
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.route-day:hover {
+  border-color: #bfe3cc;
+}
+
+.route-day:has(input:checked) {
+  color: var(--ct-green-900);
+  font-weight: 600;
+  background: var(--ct-green-100);
+  border-color: #bfe3cc;
+}
+
+.route-day:has(input:focus-visible) {
+  outline: 2px solid var(--ct-green-700);
+  outline-offset: 1px;
+}
+
+.route-day input {
+  margin: 0;
+}
+
+/* "Entire week" toggle, at the right end of the Collection Days label. */
+.route-days__all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ct-green-900);
+  background: var(--ct-green-100);
+  border: 1px solid #bfe3cc;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.route-days__all:hover {
+  background: #cfeedb;
+}
+
+.route-days__all[aria-pressed='true'] {
+  color: #fff;
+  background: var(--ct-green-900);
+  border-color: var(--ct-green-900);
+}
+
+.route-days__all:focus-visible {
+  outline: 2px solid var(--ct-green-700);
+  outline-offset: 2px;
+}
+
+@media (max-width: 520px) {
+  .route-days {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Collection Schedules card: the Add Schedule button stays at the right of
+   the title and description (below them on narrow screens), and the card
+   keeps its bottom spacing when there is no table yet. */
+.route-schedules-card .ct-card__header {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.route-schedules-card .ct-card__header > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.route-schedules-card .ct-card__header > .ct-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.route-schedules-card .ct-card__header:last-child {
+  padding-bottom: 16px;
+}
+
+@media (max-width: 640px) {
+  .route-schedules-card .ct-card__header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
 }
 
 /* No routes yet (e.g. after removing demo routes). */
