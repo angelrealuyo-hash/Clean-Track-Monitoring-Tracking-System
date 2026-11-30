@@ -35,11 +35,37 @@ const RESIDENT_PW = 'Private-Resident-Pass-2026'
 const ENV_KEYS = ['DATABASE_URL', 'CLEANTRACK_SECRET', 'CLEANTRACK_ADMIN_PASSWORD', 'CLEANTRACK_DEMO_DRIVER_PASSWORD', 'CLEANTRACK_DEMO_RESIDENT_PASSWORD', 'CLEANTRACK_DEMO_MODE', 'CLEANTRACK_DEMO_RESET', 'CLEANTRACK_DEMO_LOGIN', 'SMTP_HOST']
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))
 
+// Supabase's roles, so every test database deploys the migrations as on Supabase
+// (the security migration then really revokes from anon and authenticated).
+const SUPABASE_ROLES = ['anon', 'authenticated', 'service_role']
+const BROWSER_ROLES = ['anon', 'authenticated']
+const CLEANTRACK_TABLES = ['accounts', 'broadcasts', 'collection_feedback', 'collection_records', 'collection_runs', 'crew_members', 'driver_issues', 'drivers', 'email_log', 'location_history', 'maintenance_records', 'meta', 'notification_reads', 'notifications', 'report_history', 'reports', 'residents', 'route_schedules', 'route_stops', 'routes', 'schedule_exceptions', 'schedules', 'schema_migrations', 'settings', 'simulation_state', 'truck_sessions', 'trucks', 'uploads']
+const IDENTITY_SEQUENCES = ['email_log_id_seq', 'location_history_id_seq', 'maintenance_records_id_seq', 'report_history_id_seq']
+const TABLE_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] // + MAINTAIN on PostgreSQL 17+ (set in before())
+const SEQUENCE_PRIVILEGES = ['USAGE', 'SELECT', 'UPDATE']
+// pg_default_acl for the postgres role in schema public, exactly as recorded on the
+// Supabase project (PostgreSQL 17.11, read-only audit). There are no global rows.
+// ("m" = MAINTAIN, PostgreSQL 17+.)
+const SUPABASE_DEFAULT_ACLS = {
+  f: '{postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}',
+  r: '{postgres=arwdDxtm/postgres,anon=arwdDxtm/postgres,authenticated=arwdDxtm/postgres,service_role=arwdDxtm/postgres}',
+  S: '{postgres=rwU/postgres,anon=rwU/postgres,authenticated=rwU/postgres,service_role=rwU/postgres}',
+}
+let pgVersion = 0 // server_version_num of the test server
+
 let admin // connection to the server's "postgres" database (creates/drops test databases)
 const created = []
+const createdRoles = [] // roles this run created (dropped after the test databases)
 before(async () => {
   if (!BASE_URL) return
   admin = await openPostgres({ connectionString: BASE_URL, checkSchema: false, max: 2 })
+  pgVersion = Number((await admin.get("SELECT current_setting('server_version_num') AS v")).v)
+  if (pgVersion >= 170000) TABLE_PRIVILEGES.push('MAINTAIN')
+  for (const role of SUPABASE_ROLES) {
+    if (await admin.get('SELECT 1 AS ok FROM pg_roles WHERE rolname = ?', [role])) continue
+    await admin.exec(`CREATE ROLE ${role} NOLOGIN`)
+    createdRoles.push(role)
+  }
 })
 after(async () => {
   for (const k of ENV_KEYS) {
@@ -48,6 +74,7 @@ after(async () => {
   }
   if (!admin) return
   for (const name of created) await admin.exec(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`)
+  for (const role of createdRoles.reverse()) await admin.exec(`DROP ROLE IF EXISTS ${role}`).catch((e) => console.warn(`  could not drop test role ${role} (${e.code})`))
   await admin.close()
 })
 
@@ -87,6 +114,111 @@ async function migrated() {
   await deployLikeSupabase(db)
   return { url, db }
 }
+// A copy of Supabase's automatic-RLS event trigger function (as found on the project).
+const RLS_AUTO_ENABLE = `CREATE FUNCTION public.rls_auto_enable() RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $f$
+DECLARE
+  cmd record;
+  tbl name;
+BEGIN
+  FOR cmd IN
+    SELECT * FROM pg_event_trigger_ddl_commands()
+    WHERE command_tag IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO') AND object_type IN ('table', 'partitioned table')
+  LOOP
+    IF cmd.schema_name IS NOT NULL AND cmd.schema_name IN ('public') THEN
+      BEGIN
+        SELECT c.relname INTO tbl FROM pg_catalog.pg_class c WHERE c.oid = cmd.objid;
+        EXECUTE format('alter table if exists %I.%I enable row level security', cmd.schema_name, tbl);
+      EXCEPTION WHEN OTHERS THEN
+        RAISE LOG 'rls_auto_enable: failed to enable RLS on %', cmd.object_identity;
+      END;
+    END IF;
+  END LOOP;
+END;
+$f$`
+
+/**
+ * TEST DATABASES ONLY: a database that starts like a new Supabase project, so
+ * the security migration is tested against the privileges Supabase really grants:
+ * - the objects' owner is a NON-superuser login role (like Supabase's postgres),
+ *   which deploys the migrations and runs the server;
+ * - default privileges give that role itself, anon, authenticated and service_role
+ *   everything on its new tables, sequences and functions in public, plus USAGE
+ *   on the schema: the same pg_default_acl rows (grantor, grantees, schema,
+ *   object type) as recorded on the project (SUPABASE_DEFAULT_ACLS);
+ * - a copy of Supabase's rls_auto_enable() + ensure_rls event trigger, owned by
+ *   that role and executable by the browser roles (as on the project).
+ * `versions` limits which migrations are deployed. `defaultsScope: 'global'`
+ * records the default grants without a schema instead (not Supabase's setup: it
+ * shows the migration also handles global grants). Returns
+ * { owner, ownerUrl, db (owner connection), su (superuser connection, same database) }.
+ */
+async function supabaseLikeDatabase({ versions = null, defaultsScope = 'public' } = {}) {
+  const owner = `ct_owner_${randomBytes(3).toString('hex')}`
+  const pw = randomBytes(18).toString('hex')
+  await admin.exec(`CREATE ROLE ${owner} LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB PASSWORD '${pw}'`)
+  createdRoles.push(owner)
+  const name = `ct_test_${randomBytes(5).toString('hex')}`
+  await admin.exec(`CREATE DATABASE "${name}" OWNER ${owner}`)
+  created.push(name)
+  const superUrl = new URL(BASE_URL)
+  superUrl.pathname = `/${name}`
+  const ownerUrl = new URL(superUrl)
+  ownerUrl.username = owner
+  ownerUrl.password = pw
+  const su = await openPostgres({ connectionString: superUrl.toString(), checkSchema: false, max: 2 })
+  const inSchema = defaultsScope === 'global' ? '' : 'IN SCHEMA public'
+  const defaults = ['TABLES', 'SEQUENCES', 'FUNCTIONS'].map((kind) => `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} ${inSchema} GRANT ALL ON ${kind} TO ${owner}, anon, authenticated, service_role;`)
+  await su.exec(`GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+    ${defaults.join('\n    ')}
+    ${RLS_AUTO_ENABLE};
+    ALTER FUNCTION public.rls_auto_enable() OWNER TO ${owner};
+    GRANT EXECUTE ON FUNCTION public.rls_auto_enable() TO anon, authenticated, service_role;
+    CREATE EVENT TRIGGER ensure_rls ON ddl_command_end WHEN TAG IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO') EXECUTE FUNCTION public.rls_auto_enable();`)
+  const db = await openPostgres({ connectionString: ownerUrl.toString(), checkSchema: false })
+  await deployLikeSupabase(db, { versions })
+  return { owner, ownerUrl: ownerUrl.toString(), db, su }
+}
+
+/** Privileges the given roles hold on public tables / sequences (only those granted). */
+const tableGrants = (db, roles, tables) =>
+  db.all("SELECT r AS role, t AS object, p AS privilege FROM unnest(?::text[]) r, unnest(?::text[]) t, unnest(?::text[]) p WHERE has_table_privilege(r, format('public.%I', t), p) ORDER BY 1, 2, 3", [roles, tables, TABLE_PRIVILEGES])
+const sequenceGrants = (db, roles, sequences) =>
+  db.all("SELECT r AS role, s AS object, p AS privilege FROM unnest(?::text[]) r, unnest(?::text[]) s, unnest(?::text[]) p WHERE has_sequence_privilege(r, format('public.%I', s), p) ORDER BY 1, 2, 3", [roles, sequences, SEQUENCE_PRIVILEGES])
+/** Roles (of `roles`) that can EXECUTE `fn` (a regprocedure text such as 'public.crew_shift_limit()'). */
+const executors = async (db, roles, fn) => (await db.all('SELECT r AS role FROM unnest(?::text[]) r WHERE has_function_privilege(r, ?::regprocedure, ?) ORDER BY 1', [roles, fn, 'EXECUTE'])).map((x) => x.role)
+/** True when PUBLIC (every role) can EXECUTE `fn`, including through PostgreSQL's built-in default. */
+const publicCanExecute = async (db, fn) =>
+  (await db.get("SELECT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = ?::regprocedure AND a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS yes", [fn])).yes
+/** pg_default_acl rows as { 'type schema': acl } (schema '*' = global). */
+const defaultAcls = async (db) =>
+  Object.fromEntries(
+    (await db.all("SELECT d.defaclobjtype::text AS type, coalesce(n.nspname, '*') AS schema, pg_get_userbyid(d.defaclrole) AS for_role, d.defaclacl::text AS acl FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace ORDER BY 1, 2")).map((r) => [`${r.for_role} ${r.type} ${r.schema}`, r.acl]),
+  )
+/**
+ * A recorded Supabase ACL text with the postgres role replaced by `owner` (and no
+ * MAINTAIN before PostgreSQL 17), as its sorted entries. PostgreSQL ignores the
+ * order of ACL entries, and SQL commands cannot choose it (the owner's entry is
+ * always placed last here, first on the project), so entries are compared as a set.
+ */
+const asFixture = (acl, owner) => {
+  const text = acl.replace(/\bpostgres\b/g, owner)
+  return aclSet(pgVersion >= 170000 ? text : text.replaceAll('arwdDxtm', 'arwdDxt'))
+}
+const aclSet = (acl) => (acl ? acl.slice(1, -1).split(',').sort().join(',') : acl)
+const MIGRATION_3 = '20261130130000_revoke_browser_role_privileges.sql'
+
+/** Runs `sql` as `role` inside a transaction that is always rolled back; returns the error (or null). */
+async function asRole(db, role, sql) {
+  const err = await db
+    .transaction(async () => {
+      await db.exec(`SET LOCAL ROLE ${role}`)
+      await db.all(sql)
+      throw Object.assign(new Error('rollback'), { code: 'NO_ERROR' })
+    })
+    .catch((e) => e)
+  return err.code === 'NO_ERROR' ? null : err
+}
+
 /** Deployment-like environment for the server (strict rules apply). */
 function deployEnv(url, extra = {}) {
   for (const k of ENV_KEYS) delete process.env[k]
@@ -116,11 +248,15 @@ test('schema: refused until Supabase has deployed every migration; accepted once
   await assert.rejects(openPostgres({ connectionString: url }), (e) => e instanceof PostgresSchemaError && /no Supabase migration history/.test(e.message))
   const db = await openPostgres({ connectionString: url, checkSchema: false })
   try {
-    assert.deepEqual(supabaseMigrations().map((m) => m.version), ['20261126000000', '20261130000000'])
+    assert.deepEqual(supabaseMigrations().map((m) => m.version), ['20261126000000', '20261130000000', '20261130130000'])
     await deployLikeSupabase(db)
     const checked = await openPostgres({ connectionString: url })
     await checked.close()
-    assert.deepEqual((await db.all('SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version')).map((r) => [r.version, r.name]), [['20261126000000', 'cleantrack_schema'], ['20261130000000', 'order_columns']])
+    assert.deepEqual((await db.all('SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version')).map((r) => [r.version, r.name]), [
+      ['20261126000000', 'cleantrack_schema'],
+      ['20261130000000', 'order_columns'],
+      ['20261130130000', 'revoke_browser_role_privileges'],
+    ])
     const tables = (await db.all("SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")).map((r) => [r.tablename, r.rowsecurity])
     assert.equal(tables.length, 28, '28 CleanTrack tables')
     assert.ok(tables.every(([, rls]) => rls === true), 'row level security on every table')
@@ -140,9 +276,9 @@ test('schema: a pending migration or an unknown version stops the server; the ol
     await db.run('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)', ['20261130000000_order_columns.sql', 'now'])
     const pendingErr = await openPostgres({ connectionString: url }).catch((e) => e)
     assert.ok(pendingErr instanceof PostgresSchemaError)
-    assert.deepEqual(pendingErr.pending, ['20261130000000_order_columns.sql'])
+    assert.deepEqual(pendingErr.pending, ['20261130000000_order_columns.sql', '20261130130000_revoke_browser_role_privileges.sql'])
     assert.equal(await db.get("SELECT 1 AS ok FROM information_schema.columns WHERE table_name = 'trucks' AND column_name = 'seq'"), undefined, 'the check changed nothing')
-    await deployLikeSupabase(db, { versions: ['20261130000000'] })
+    await deployLikeSupabase(db, { versions: ['20261130000000', '20261130130000'] })
     const ok = await openPostgres({ connectionString: url })
     await ok.close()
     // A version the code does not know (database ahead of the code): refused, never ignored.
@@ -193,6 +329,235 @@ test('row level security: a browser role (anon) reads nothing', { skip }, async 
     assert.equal((await db.get('SELECT count(*) AS n FROM accounts')).n, 1, 'the server (table owner) sees the row')
   } finally {
     await db.close()
+  }
+})
+
+// ---------- Browser-role privileges (security migration 20261130130000) ----------
+
+test("security migration: Supabase's browser-role grants are removed; RLS, service_role and Supabase-managed objects untouched", { skip }, async () => {
+  const { owner, ownerUrl, db, su } = await supabaseLikeDatabase({ versions: ['20261126000000', '20261130000000'] })
+  try {
+    // Before: the audit's finding is reproduced (Supabase defaults + PostgreSQL's PUBLIC EXECUTE).
+    assert.equal((await tableGrants(su, BROWSER_ROLES, CLEANTRACK_TABLES)).length, 2 * 28 * TABLE_PRIVILEGES.length, `anon/authenticated hold all ${TABLE_PRIVILEGES.length} table privileges on all 28 tables`)
+    assert.equal((await sequenceGrants(su, BROWSER_ROLES, IDENTITY_SEQUENCES)).length, 2 * 4 * 3, '... and all 3 on the 4 sequences')
+    assert.deepEqual(await executors(su, BROWSER_ROLES, 'public.crew_shift_limit()'), BROWSER_ROLES)
+    assert.equal(await publicCanExecute(su, 'public.crew_shift_limit()'), true)
+    assert.equal(await asRole(su, 'anon', 'TRUNCATE accounts'), null, 'before: anon could TRUNCATE (RLS does not cover it)')
+    const managed = () =>
+      su.get(`SELECT (SELECT proacl::text FROM pg_proc WHERE oid = 'public.rls_auto_enable()'::regprocedure) AS acl,
+                     (SELECT pg_get_functiondef('public.rls_auto_enable()'::regprocedure)) AS def,
+                     (SELECT evtenabled::text || ':' || evtfoid::regprocedure::text FROM pg_event_trigger WHERE evtname = 'ensure_rls') AS event_trigger`)
+    const managedBefore = await managed()
+
+    await deployLikeSupabase(db, { versions: ['20261130130000'] })
+
+    // After: no privilege at all for the browser roles on CleanTrack's objects.
+    assert.deepEqual(await tableGrants(su, BROWSER_ROLES, CLEANTRACK_TABLES), [], 'no table privileges')
+    assert.deepEqual(await sequenceGrants(su, BROWSER_ROLES, IDENTITY_SEQUENCES), [], 'no sequence privileges')
+    assert.deepEqual(await executors(su, BROWSER_ROLES, 'public.crew_shift_limit()'), [], 'no EXECUTE on crew_shift_limit()')
+    assert.equal(await publicCanExecute(su, 'public.crew_shift_limit()'), false, "PostgreSQL's default PUBLIC EXECUTE removed")
+    // ... checked as the roles themselves: refused outright (42501), not just "zero rows".
+    for (const role of BROWSER_ROLES)
+      for (const sql of ['SELECT count(*) AS n FROM accounts', 'INSERT INTO meta (key, value) VALUES (\'x\', \'y\')', 'TRUNCATE accounts', "SELECT nextval('public.email_log_id_seq')", "SELECT setval('public.email_log_id_seq', 99)", 'SELECT public.crew_shift_limit()'])
+        assert.equal((await asRole(su, role, sql))?.code, '42501', `${role}: ${sql}`)
+
+    // Row level security unchanged.
+    const rls = await su.all("SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relrowsecurity")
+    assert.equal(rls.length, 28, 'RLS still on all 28 tables')
+    assert.equal((await su.get("SELECT count(*) AS n FROM pg_policies WHERE schemaname = 'public'")).n, 0, 'still no policies')
+    // Not touched: service_role, the schema's USAGE, Supabase-managed objects.
+    assert.equal((await tableGrants(su, ['service_role'], CLEANTRACK_TABLES)).length, 28 * TABLE_PRIVILEGES.length, 'service_role unchanged')
+    assert.equal((await sequenceGrants(su, ['service_role'], IDENTITY_SEQUENCES)).length, 4 * 3)
+    assert.deepEqual(await executors(su, ['service_role'], 'public.crew_shift_limit()'), ['service_role'])
+    assert.equal((await su.get("SELECT has_schema_privilege('anon', 'public', 'USAGE') AS u")).u, true, 'schema USAGE unchanged')
+    assert.deepEqual(await managed(), managedBefore, 'rls_auto_enable() (ACL, definition) and ensure_rls unchanged')
+    assert.match(managedBefore.event_trigger, /^O:rls_auto_enable\(\)$/, 'ensure_rls still enabled')
+    assert.equal(await publicCanExecute(su, 'public.rls_auto_enable()'), true, 'existing functions keep their PUBLIC EXECUTE (defaults apply to new objects only)')
+    // The owner keeps every privilege, and the server's startup check accepts the database.
+    assert.equal((await tableGrants(su, [owner], CLEANTRACK_TABLES)).length, 28 * TABLE_PRIVILEGES.length)
+    assert.deepEqual(await executors(su, [owner], 'public.crew_shift_limit()'), [owner])
+    await (await openPostgres({ connectionString: ownerUrl })).close()
+    // Idempotent: running the file again changes nothing (and does not fail).
+    const snapshot = async () => JSON.stringify([await defaultAcls(su), await su.all("SELECT relname, relacl::text FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'S') ORDER BY 1"), await su.get("SELECT proacl::text FROM pg_proc WHERE oid = 'public.crew_shift_limit()'::regprocedure")])
+    const once = await snapshot()
+    await db.exec(readFileSync(join(POSTGRES_MIGRATIONS_DIR, MIGRATION_3), 'utf8'))
+    assert.equal(await snapshot(), once, 'second run: identical privileges')
+  } finally {
+    await db.close()
+    await su.close()
+  }
+})
+
+for (const defaultsScope of ['public', 'global'])
+test(`security migration: future tables, sequences and functions grant the browser roles nothing (default grants ${defaultsScope === 'public' ? "per schema, as on Supabase" : 'global'})`, { skip }, async () => {
+  const { owner, db, su } = await supabaseLikeDatabase({ defaultsScope })
+  try {
+    assert.deepEqual(await tableGrants(su, BROWSER_ROLES, CLEANTRACK_TABLES), [], 'existing tables: nothing')
+    // New objects created by the deploying role, as a later migration would.
+    await db.exec(`CREATE TABLE public.future_table (id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, v text);
+      CREATE SEQUENCE public.future_seq;
+      CREATE FUNCTION public.future_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+      CREATE SCHEMA future_schema;
+      CREATE FUNCTION future_schema.other_fn() RETURNS integer LANGUAGE sql AS 'SELECT 2';`)
+    assert.deepEqual(await tableGrants(su, BROWSER_ROLES, ['future_table']), [], 'new table: nothing for anon/authenticated')
+    assert.deepEqual(await sequenceGrants(su, BROWSER_ROLES, ['future_seq', 'future_table_id_seq']), [], 'new sequences: nothing')
+    for (const fn of ['public.future_fn()', 'future_schema.other_fn()']) {
+      assert.deepEqual(await executors(su, BROWSER_ROLES, fn), [], `${fn}: no EXECUTE for anon/authenticated`)
+      assert.equal(await publicCanExecute(su, fn), false, `${fn}: no EXECUTE for PUBLIC`)
+    }
+    assert.equal((await asRole(su, 'anon', 'SELECT count(*) FROM public.future_table'))?.code, '42501')
+    // The owner can use them; service_role keeps Supabase's defaults; ensure_rls still turns RLS on.
+    assert.equal((await db.get('SELECT public.future_fn() AS v')).v, 1)
+    await db.run("INSERT INTO public.future_table (v) VALUES ('ok')")
+    assert.equal((await tableGrants(su, [owner], ['future_table'])).length, TABLE_PRIVILEGES.length)
+    assert.equal((await tableGrants(su, ['service_role'], ['future_table'])).length, TABLE_PRIVILEGES.length, 'service_role defaults not changed')
+    assert.equal((await su.get("SELECT relrowsecurity AS on FROM pg_class WHERE oid = 'public.future_table'::regclass")).on, true, 'ensure_rls enabled RLS on the new table')
+  } finally {
+    await db.close()
+    await su.close()
+  }
+})
+
+test("security migration: the fixture reproduces Supabase's recorded default privileges exactly; afterwards only the owner and service_role remain", { skip }, async () => {
+  const { owner, db, su } = await supabaseLikeDatabase({ versions: ['20261126000000', '20261130000000'] })
+  try {
+    const rows = async () => Object.fromEntries(Object.entries(await defaultAcls(su)).map(([k, v]) => [k, aclSet(v)]))
+    // Before: the same rows as the project's pg_default_acl (grantor, grantees, privileges, schema public, object type), no global rows.
+    assert.deepEqual(await rows(), {
+      [`${owner} S public`]: asFixture(SUPABASE_DEFAULT_ACLS.S, owner),
+      [`${owner} f public`]: asFixture(SUPABASE_DEFAULT_ACLS.f, owner),
+      [`${owner} r public`]: asFixture(SUPABASE_DEFAULT_ACLS.r, owner),
+    })
+    // ... and the deployed objects carry the same ACLs as on the project.
+    const acls = await su.all("SELECT relkind::text AS kind, relacl::text AS acl FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'S')")
+    assert.deepEqual([...new Set(acls.filter((a) => a.kind === 'r').map((a) => aclSet(a.acl)))], [asFixture(SUPABASE_DEFAULT_ACLS.r, owner)], 'all 28 tables')
+    assert.deepEqual([...new Set(acls.filter((a) => a.kind === 'S').map((a) => aclSet(a.acl)))], [asFixture(SUPABASE_DEFAULT_ACLS.S, owner)], 'all 4 sequences')
+
+    await deployLikeSupabase(db, { versions: ['20261130130000'] })
+
+    // After: per-schema rows keep only the owner and service_role; a global row removes PUBLIC's EXECUTE.
+    const keep = (acl) => asFixture(acl, owner).split(',').filter((e) => !/^(anon|authenticated)=/.test(e)).join(',')
+    assert.deepEqual(await rows(), {
+      [`${owner} S public`]: keep(SUPABASE_DEFAULT_ACLS.S),
+      [`${owner} f *`]: `${owner}=X/${owner}`,
+      [`${owner} f public`]: keep(SUPABASE_DEFAULT_ACLS.f),
+      [`${owner} r public`]: keep(SUPABASE_DEFAULT_ACLS.r),
+    })
+  } finally {
+    await db.close()
+    await su.close()
+  }
+})
+
+test('PostgreSQL rule: a per-schema REVOKE cannot cancel a global default grant (why the migration also revokes globally)', { skip }, async () => {
+  const url = await newDatabase()
+  const db = await openPostgres({ connectionString: url, checkSchema: false, max: 1 })
+  const role = `ct_rule_${randomBytes(3).toString('hex')}`
+  await admin.exec(`CREATE ROLE ${role} NOLOGIN`)
+  createdRoles.push(role)
+  const createAs = (sql) =>
+    db.transaction(async () => {
+      await db.exec(`SET LOCAL ROLE ${role}`)
+      await db.exec(sql)
+    })
+  const anonSelects = async (table) => (await db.get("SELECT has_table_privilege('anon', ?, 'SELECT') AS yes", [`public.${table}`])).yes
+  try {
+    // A global grant (SELECT to anon) and PostgreSQL's built-in global PUBLIC EXECUTE...
+    await db.exec(`GRANT CREATE ON SCHEMA public TO ${role};
+      ALTER DEFAULT PRIVILEGES FOR ROLE ${role} GRANT SELECT ON TABLES TO anon;
+      ALTER DEFAULT PRIVILEGES FOR ROLE ${role} IN SCHEMA public REVOKE SELECT ON TABLES FROM anon;
+      ALTER DEFAULT PRIVILEGES FOR ROLE ${role} IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;`)
+    await createAs("CREATE TABLE public.rule_t1 (x int); CREATE FUNCTION public.rule_f1() RETURNS int LANGUAGE sql AS 'SELECT 1'")
+    // ... survive per-schema REVOKEs:
+    assert.equal(await anonSelects('rule_t1'), true, 'per-schema REVOKE did not cancel the global SELECT grant')
+    assert.equal(await publicCanExecute(db, 'public.rule_f1()'), true, 'per-schema REVOKE did not cancel PUBLIC EXECUTE')
+    assert.deepEqual(Object.keys(await defaultAcls(db)), [`${role} r *`], 'the per-schema REVOKEs left no row behind')
+    // Global REVOKEs do remove them, for new objects only.
+    await db.exec(`ALTER DEFAULT PRIVILEGES FOR ROLE ${role} REVOKE SELECT ON TABLES FROM anon;
+      ALTER DEFAULT PRIVILEGES FOR ROLE ${role} REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;`)
+    await createAs("CREATE TABLE public.rule_t2 (x int); CREATE FUNCTION public.rule_f2() RETURNS int LANGUAGE sql AS 'SELECT 2'")
+    assert.equal(await anonSelects('rule_t2'), false)
+    assert.equal(await publicCanExecute(db, 'public.rule_f2()'), false)
+    assert.equal(await anonSelects('rule_t1'), true, 'existing objects keep their privileges')
+    assert.equal(await publicCanExecute(db, 'public.rule_f1()'), true)
+  } finally {
+    await db.close()
+  }
+})
+
+test('security migration fails closed: if a browser-role grant would remain, it raises and changes nothing', { skip }, async () => {
+  const { ownerUrl, db, su } = await supabaseLikeDatabase({ versions: ['20261126000000', '20261130000000'] })
+  const grantor = `ct_grantor_${randomBytes(3).toString('hex')}`
+  await admin.exec(`CREATE ROLE ${grantor} NOLOGIN`)
+  createdRoles.push(grantor)
+  try {
+    // A grant to anon made by another role: the owner's REVOKE cannot remove it.
+    await su.exec(`GRANT SELECT ON public.meta TO ${grantor} WITH GRANT OPTION`)
+    await su.transaction(async () => {
+      await su.exec(`SET LOCAL ROLE ${grantor}`)
+      await su.exec('GRANT SELECT ON public.meta TO anon')
+    })
+    const grantsBefore = await tableGrants(su, BROWSER_ROLES, CLEANTRACK_TABLES)
+    const aclsBefore = await defaultAcls(su)
+    // Through the adapter (as deployLikeSupabase does): rejected, history and privileges unchanged.
+    const err = await deployLikeSupabase(db, { versions: ['20261130130000'] }).catch((e) => e)
+    assert.equal(err?.code, SQLSTATE.RAISED)
+    assert.deepEqual((await su.all('SELECT version FROM supabase_migrations.schema_migrations ORDER BY version')).map((r) => r.version), ['20261126000000', '20261130000000'])
+    assert.deepEqual(await tableGrants(su, BROWSER_ROLES, CLEANTRACK_TABLES), grantsBefore, 'every revoke rolled back')
+    assert.deepEqual(await defaultAcls(su), aclsBefore, 'default privileges unchanged')
+    // The message the Supabase CLI would show names what would remain (plain driver, outside a transaction: still atomic).
+    const pg = (await import('pg')).default
+    const client = new pg.Client({ connectionString: ownerUrl })
+    await client.connect()
+    try {
+      const raw = await client.query(readFileSync(join(POSTGRES_MIGRATIONS_DIR, MIGRATION_3), 'utf8')).catch((e) => e)
+      assert.match(raw.message, /^Browser-role privileges would remain \(table public\.meta -> anon\); nothing was changed\.$/)
+    } finally {
+      await client.end()
+    }
+    assert.deepEqual(await tableGrants(su, BROWSER_ROLES, CLEANTRACK_TABLES), grantsBefore, 'still unchanged: the file is one atomic statement')
+  } finally {
+    await db.close()
+    await su.close()
+  }
+})
+
+test('server as a non-superuser owner after the security migration: seed, sign-in, actions, photos, crew limit, restart', { skip }, async () => {
+  const { ownerUrl, db, su } = await supabaseLikeDatabase()
+  deployEnv(ownerUrl)
+  let srv = await serve(await createApi({ db, tickMs: 0 }))
+  let db2
+  try {
+    assert.deepEqual(await db.get('SELECT rolsuper AS superuser, rolbypassrls AS bypass FROM pg_roles WHERE rolname = current_user'), { superuser: false, bypass: false }, 'an ordinary role that owns the tables')
+    const adm = await srv.login('admin', 'admin@cleantrack.gov', ADMIN_PW)
+    const drv = await srv.login('driver', 'driver.ortiz@cleantrack.ph', DRIVER_PW)
+    const res = await srv.login('resident', '0917 555 0192', RESIDENT_PW)
+    assert.ok(adm && drv && res, 'seeded accounts sign in')
+    assert.equal((await srv.act(drv, 'run/start', {})).status, 200)
+    const stop = (await srv.call('/state', null, adm)).json.data.route.stops.find((s, i) => i > 0)
+    assert.equal((await srv.act(drv, 'collection/mark', { stopId: stop.id, status: 'collected' })).status, 200)
+    const png = 'data:image/png;base64,' + Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64')
+    const rep = await srv.act(res, 'report/add', { category: 'missed', location: 'Sample address, Purok 2', description: 'Test report', photo: png })
+    assert.equal(rep.status, 200)
+    assert.equal((await srv.call(`/images/${rep.json.data.reports[0].photo.slice(4)}`, null, res)).status, 200, 'bytea upload readable')
+    assert.equal((await srv.act(adm, 'broadcast/add', { zone: 'All Puroks', subject: 'Owner test', message: 'Owner role message.', channels: ['App'] })).status, 200)
+    // The crew trigger still fires (its function is no longer executable by PUBLIC).
+    await db.run("INSERT INTO trucks (id, plate_number, type, status) VALUES ('TRK-SEC', 'P', 'Mini', 'active')")
+    for (let i = 1; i <= 3; i++) await db.run("INSERT INTO crew_members (id, name, role, truck_id, status, created_at, shift) VALUES (?, 'C', 'Helper', 'TRK-SEC', 'active', 'now', 'morning')", [`CRW-SEC-${i}`])
+    const full = await db.run("INSERT INTO crew_members (id, name, role, truck_id, status, created_at, shift) VALUES ('CRW-SEC-4', 'C', 'Helper', 'TRK-SEC', 'active', 'now', 'morning')").catch((e) => e)
+    assert.equal(full.code, SQLSTATE.RAISED, 'PERSONNEL_SHIFT_FULL still raised')
+    // Restart through the normal startup check.
+    const before = await loadState(db)
+    await srv.close()
+    db2 = await openPostgres({ connectionString: ownerUrl })
+    srv = await serve(await createApi({ db: db2, tickMs: 0 }))
+    assert.deepEqual(await loadState(db2), before)
+    assert.ok(await srv.login('admin', 'admin@cleantrack.gov', ADMIN_PW))
+  } finally {
+    await srv.close()
+    await db.close().catch(() => {})
+    await db2?.close().catch(() => {}) // createApi closes only databases it opened itself
+    await su.close()
   }
 })
 

@@ -27,13 +27,27 @@
   a local migration is not deployed, or the history has a version with no local file. It never applies, records
   or repairs migrations; `npm run db:status` shows the same comparison (read-only). A mismatch is resolved
   deliberately, never with an automatic `supabase migration repair`.
-- **Not done yet:** nothing has been applied to the Supabase project. Demo data and the PostgreSQL demo reset come
-  in later phases (S3/S4).
+- **Deployed to the Supabase project (2026-11-30):** `20261126000000_cleantrack_schema.sql` and
+  `20261130000000_order_columns.sql`, with the Supabase CLI (`supabase db push`) after a dry run. Checked read-only
+  afterwards: `npm run db:status` up to date; 28 tables matching the migration files exactly (columns, CHECK rules,
+  indexes, function, trigger); RLS on all 28 with no policies; 0 rows.
+- **Not deployed yet:** `20261130130000_revoke_browser_role_privileges.sql` (tested locally only). Until it is
+  deployed, the browser roles still hold Supabase's default grants on the CleanTrack objects (RLS hides every row),
+  and a server running this code refuses to start on the Supabase database (one migration pending).
+- **Not done yet:** no CleanTrack data has been copied to Supabase and no server uses it; the app still runs on
+  SQLite. Demo data and the PostgreSQL demo reset come in later phases (S3/S4).
 
 ## Security rules
 
 - Row level security is **on** for every CleanTrack table with **no policies**: the Supabase `anon` /
   `authenticated` keys used in browsers can read or change nothing.
+- The browser roles also hold **no privileges** on CleanTrack's objects
+  (`supabase/migrations/20261130130000_revoke_browser_role_privileges.sql`): Supabase's default grants to `anon` /
+  `authenticated` are revoked on the 28 tables, their 4 sequences and `crew_shift_limit()` (whose default `PUBLIC`
+  EXECUTE is removed too), because RLS does not cover TRUNCATE, REFERENCES, TRIGGER, sequences or functions. New
+  tables, sequences and functions created by the deploying role grant them nothing, and new functions are not
+  executable by `PUBLIC`: a later migration that adds something the browser should use must `GRANT` it explicitly.
+  `service_role`, the schema's USAGE and Supabase-managed objects (`rls_auto_enable()`, `ensure_rls`) are unchanged.
 - Only the server may use the database, with the **database connection string (`DATABASE_URL`) kept in the
   server's environment** (`.env`, never committed). Never put it in frontend code or in `VITE_*` variables. The
   server needs no Supabase API key (no service-role key, no anon key).
@@ -72,7 +86,7 @@
 
 ## Switching the server to PostgreSQL
 
-Done in S1 (code and local tests); nothing is connected yet. With the schema applied, setting `DATABASE_URL`
+Done in S1 (code and local tests); no server is connected to Supabase yet. With the schema applied, setting `DATABASE_URL`
 (plus `CLEANTRACK_SECRET`) in the server environment makes `npm run dev` / `npm start` use PostgreSQL; removing it
 goes back to SQLite, whose file is not changed by PostgreSQL use.
 
