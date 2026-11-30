@@ -12,13 +12,16 @@
     "start": "node --env-file-if-exists=.env server/index.js",
     "test:e2e": "node tests/e2e/workflow.e2e.mjs",
     "demo:setup": "node scripts/demo-setup.mjs",
-    "dev:demo": "DB_PATH=server/data/demo/cleantrack-demo.db CLEANTRACK_DEMO_RESET=true SMTP_HOST= vite"
+    "dev:demo": "DB_PATH=server/data/demo/cleantrack-demo.db CLEANTRACK_DEMO_RESET=true SMTP_HOST= vite",
+    "db:migrate": "node --env-file-if-exists=.env scripts/db-migrate.mjs",
+    "test:pg": "node scripts/test-pg.mjs"
   },
   "dependencies": {
     "express": "5.1.0",
     "leaflet": "1.9.4",
     "lucide-react": "1.52.0",
     "nodemailer": "10.1.0",
+    "pg": "8.23.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-leaflet": "5.0.0",

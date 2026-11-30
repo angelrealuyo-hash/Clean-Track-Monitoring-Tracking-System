@@ -17,7 +17,7 @@ let server, base, api, db
 before(async () => {
   delete process.env.SMTP_HOST
   db = openDatabase(':memory:')
-  api = createApi({ db, tickMs: 0 })
+  api = await createApi({ db, tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -59,7 +59,7 @@ test('delete a schedule: office only, checked by the server, not while its trip 
   s = await ok(act(adm, 'route/deleteSchedule', { id: 'SCH-DEMO', routeId: 'RT-01' }), 'delete')
   assert.equal(s.routes[0].schedules.length, 0)
   assert.equal(s.runs.find((r) => r.id === run.id).scheduleId, 'SCH-DEMO', 'the past trip keeps its schedule link')
-  assert.equal(db.prepare("SELECT COUNT(*) n FROM route_schedules WHERE id = 'SCH-DEMO'").get().n, 0, 'removed from the database')
+  assert.equal(db.raw.prepare("SELECT COUNT(*) n FROM route_schedules WHERE id = 'SCH-DEMO'").get().n, 0, 'removed from the database')
 })
 
 test('no fallback: a route without an active schedule has no collection days', async () => {
@@ -91,7 +91,7 @@ test('no fallback: a route without an active schedule has no collection days', a
 test('routes can be removed and created again; trucks, people, settings and history stay; IDs never repeat', async () => {
   const before = (await call('/state', { token: adm })).json.data
   const keep = ['accounts', 'drivers', 'residents', 'collection_runs', 'reports', 'notifications', 'location_history']
-  const counts = () => Object.fromEntries(keep.map((t) => [t, db.prepare(`SELECT COUNT(*) n FROM "${t}"`).get().n]))
+  const counts = () => Object.fromEntries(keep.map((t) => [t, db.raw.prepare(`SELECT COUNT(*) n FROM "${t}"`).get().n]))
   const c0 = counts()
   await ok(act(adm, 'settings/update', { mapCenter: [14.512742, 121.069922] }), 'map centre')
   // Cleanup as approved: unassign, then delete.
@@ -99,7 +99,7 @@ test('routes can be removed and created again; trucks, people, settings and hist
   await ok(act(adm, 'truck/assignRoute', { id: 'TRK-01', routeId: null }), 'unassign')
   let s = await ok(act(adm, 'route/delete', { id: 'RT-01' }), 'delete route')
   assert.equal(s.routes.length, 0)
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM route_stops').get().n + db.prepare('SELECT COUNT(*) n FROM route_schedules').get().n, 0)
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM route_stops').get().n + db.raw.prepare('SELECT COUNT(*) n FROM route_schedules').get().n, 0)
   assert.deepEqual(counts(), c0, 'accounts, drivers, residents and history unchanged')
   assert.equal(s.trucks.length, before.trucks.length, 'trucks stay')
   assert.deepEqual(s.settings.mapCenter, [14.512742, 121.069922], 'map centre stays')

@@ -1,6 +1,14 @@
 // The CleanTrack service: keeps the shared data, applies actions through the
-// same reducer the screens use (src/store/dataReducer.js), saves to SQLite,
-// runs side effects (accounts, emails), and creates automatic notifications.
+// same reducer the screens use (src/store/dataReducer.js), saves to the
+// database (SQLite or PostgreSQL, through the adapter in server/db.js), runs
+// side effects (accounts, emails), and creates automatic notifications.
+//
+// One job at a time: user actions, resident sign-ups, the background job
+// (tick) and Demo Reset all go through one queue, so a job always starts from
+// the data the previous one saved. (With synchronous SQLite this was
+// automatic; with asynchronous database calls two requests could otherwise
+// both start from the same version and the second would be refused.) The
+// stale-server check (409) still protects against a SECOND server.
 import { dataReducer, nextId, currentRun } from '../src/store/dataReducer.js'
 import { createInitialData } from '../src/store/initialData.js'
 import { viewFor } from '../src/store/view.js'
@@ -10,10 +18,11 @@ import { pickupCancelledBy } from '../src/resident/data/phHolidays.js'
 import { storeActionImage, removeUnusedImages } from './uploads.js'
 import { demoUsers } from '../src/data/users.js'
 import { demoPasswords } from './demoAccounts.js'
-import { isProduction, passwordProblem } from './security.js'
+import { isProduction, passwordProblem, strictCredentials } from './security.js'
+import { credentialProblem } from './credentials.js'
 import { daysAgoISO, manilaMoment, to24h, todayISO } from '../src/utils/format.js'
 import { normalizePhone } from '../src/utils/validate.js'
-import { transaction } from './db.js'
+import { createQueue, SQLSTATE } from './db.js'
 import { hasData, loadState, readSavedMarks, saveState, findAccount, getAccountByRef, insertAccount, updateAccount, logLocation } from './repository.js'
 import { hashPassword } from './auth.js'
 import { HttpError, prepareAction, SAFE_EMAIL } from './policy.js'
@@ -24,136 +33,180 @@ const LOGGED_ACTIONS = new Set(['sim/start', 'sim/pause', 'sim/resume', 'sim/sto
 const STALE_SERVER =
   'The data was changed by another CleanTrack server using the same database, so nothing was saved. Make sure only one "npm run dev" is running, restart it, then try again.'
 
-export function createService(db) {
+/** Database errors from the personnel rules (migration 007) -> the intended HTTP answer, else null. */
+export function personnelError(err) {
+  const code = err?.code
+  const message = String(err?.message ?? '')
+  // At most 3 active crew per truck shift (trigger on both databases).
+  if (/PERSONNEL_SHIFT_FULL/.test(message)) return new HttpError(409, 'That shift is already full. Refresh the page to see the current personnel.')
+  // One active driver per truck shift (unique index drivers_one_per_shift).
+  if (code === SQLSTATE.UNIQUE && (err.constraint === 'drivers_one_per_shift' || /drivers\.truck_id/.test(message)))
+    return new HttpError(409, 'That shift is already full. Refresh the page to see the current personnel.')
+  // Valid shifts only: a trigger on SQLite, a CHECK constraint on PostgreSQL.
+  if (/PERSONNEL_INVALID_SHIFT/.test(message) || (code === SQLSTATE.CHECK && /^(drivers|crew_members)_shift_check$/.test(err.constraint ?? '')))
+    return new HttpError(400, 'Shift is not valid.')
+  return null
+}
+
+/** Creates the service. Async: it reads (and for a new database, seeds) the data first. */
+export async function createService(db) {
   const listeners = new Set()
+  const queue = createQueue()
   let state
+  // Fingerprints of the tables as last saved by this server (see saveState).
+  // null = unknown: the next save rewrites every table.
+  let saved = null
 
   // ---------- Startup: seed demo data only into an EMPTY database ----------
-  if (!hasData(db)) seed()
-  state = loadState(db)
+  if (!(await hasData(db))) await seed()
+  state = await loadState(db)
 
-  function seed() {
-    transaction(db, () => {
-      db.prepare("INSERT INTO meta (key, value) VALUES ('seeded_at', ?) ON CONFLICT(key) DO NOTHING").run(new Date().toISOString())
-      seedAccounts()
+  async function seed() {
+    await db.transaction(async () => {
+      await db.run("INSERT INTO meta (key, value) VALUES ('seeded_at', ?) ON CONFLICT (key) DO NOTHING", [new Date().toISOString()])
+      await seedAccounts()
+      await saveState(db, createInitialData())
     })
-    saveState(db, createInitialData())
   }
 
   // Accounts for a NEW, EMPTY database only (existing accounts are never touched).
-  // Production: one admin account from CLEANTRACK_ADMIN_PASSWORD (and optional
-  // CLEANTRACK_ADMIN_EMAIL); no demo accounts with publicly known passwords.
-  // Development and tests: the demo admin, driver and resident accounts.
-  function seedAccounts() {
+  // - Production on SQLite: one admin account from CLEANTRACK_ADMIN_PASSWORD
+  //   (and optional CLEANTRACK_ADMIN_EMAIL).
+  // - PostgreSQL or demo mode: the same admin account, plus the demo driver
+  //   and resident accounts only if CLEANTRACK_DEMO_DRIVER_PASSWORD /
+  //   CLEANTRACK_DEMO_RESIDENT_PASSWORD are set. Every password: at least 12
+  //   characters and never one of the public demo passwords.
+  // - Development and tests on SQLite: the demo accounts with the public demo
+  //   passwords (server/demoAccounts.js), as before.
+  // Passwords are never printed.
+  async function seedAccounts() {
     const a = demoUsers
-    if (isProduction()) {
+    const strict = strictCredentials() || db.dialect === 'postgres'
+    if (isProduction() || strict) {
       const password = process.env.CLEANTRACK_ADMIN_PASSWORD
-      if (!password || password.length < 12 || passwordProblem(password))
-        throw new Error('New production database: set CLEANTRACK_ADMIN_PASSWORD (at least 12 characters) in the server environment for the first admin account.')
+      const where = strict ? 'New PostgreSQL or demo-mode database' : 'New production database'
+      const problem = !password ? 'it is not set' : strict ? credentialProblem(password, 'admin password') : password.length < 12 || passwordProblem(password) ? 'it is too short' : null
+      if (problem) throw new Error(`${where}: set CLEANTRACK_ADMIN_PASSWORD (at least 12 characters, not a public demo password) in the server environment for the first admin account (${problem}).`)
       const email = (process.env.CLEANTRACK_ADMIN_EMAIL || a.admin.email).trim().toLowerCase()
-      insertAccount(db, { id: 'ACC-ADMIN', role: 'admin', refId: 'ADMIN', email, passwordHash: hashPassword(password) })
+      await insertAccount(db, { id: 'ACC-ADMIN', role: 'admin', refId: 'ADMIN', email, passwordHash: hashPassword(password) })
+      if (!strict) return
+      for (const [role, key, account] of [
+        ['driver', 'CLEANTRACK_DEMO_DRIVER_PASSWORD', { id: 'ACC-DRV-01', refId: a.driver.id, email: a.driver.email, phone: '+63 917 555 0142' }],
+        ['resident', 'CLEANTRACK_DEMO_RESIDENT_PASSWORD', { id: `ACC-${a.resident.id}`, refId: a.resident.id, email: a.resident.email, phone: a.resident.phone }],
+      ]) {
+        const pw = process.env[key]
+        if (!pw) continue
+        const bad = credentialProblem(pw, `${role} demo password`)
+        if (bad) throw new Error(`${where}: ${key} is not usable. ${bad}`)
+        await insertAccount(db, { ...account, role, passwordHash: hashPassword(pw) })
+      }
       return
     }
-    insertAccount(db, { id: 'ACC-ADMIN', role: 'admin', refId: 'ADMIN', email: a.admin.email, passwordHash: hashPassword(demoPasswords.admin) })
-    insertAccount(db, { id: 'ACC-DRV-01', role: 'driver', refId: a.driver.id, email: a.driver.email, phone: '+63 917 555 0142', passwordHash: hashPassword(demoPasswords.driver) })
-    insertAccount(db, { id: `ACC-${a.resident.id}`, role: 'resident', refId: a.resident.id, email: a.resident.email, phone: a.resident.phone, passwordHash: hashPassword(demoPasswords.resident) })
+    await insertAccount(db, { id: 'ACC-ADMIN', role: 'admin', refId: 'ADMIN', email: a.admin.email, passwordHash: hashPassword(demoPasswords.admin) })
+    await insertAccount(db, { id: 'ACC-DRV-01', role: 'driver', refId: a.driver.id, email: a.driver.email, phone: '+63 917 555 0142', passwordHash: hashPassword(demoPasswords.driver) })
+    await insertAccount(db, { id: `ACC-${a.resident.id}`, role: 'resident', refId: a.resident.id, email: a.resident.email, phone: a.resident.phone, passwordHash: hashPassword(demoPasswords.resident) })
   }
 
-  function commit(next, effects = () => {}) {
+  // Saves `next` (and runs `effects`, e.g. account changes) in one transaction:
+  // all or nothing. Call only from inside a queued job.
+  async function commit(next, effects = async () => {}) {
+    let result
     try {
-      // Side effects (accounts) and the data are saved together: all or nothing.
-      transaction(db, () => {
+      result = await db.transaction(async () => {
         // Under the write lock: refuse if another writer (e.g. a second server
-        // on the same database file) saved since this server last loaded or
-        // saved, and never lower an ID counter. Otherwise this save could
-        // overwrite their changes or issue an ID they already issued.
-        const saved = readSavedMarks(db)
-        const lowered = Object.entries(saved.idCounters).some(([prefix, n]) => (Number(next.idCounters?.[prefix]) || 0) < n)
-        if (saved.version !== (state.version ?? 0) || lowered) throw new HttpError(409, STALE_SERVER)
-        effects()
-        saveState(db, next)
+        // on the same database) saved since this server last loaded or saved,
+        // and never lower an ID counter. Otherwise this save could overwrite
+        // their changes or issue an ID they already issued.
+        const marks = await readSavedMarks(db)
+        const lowered = Object.entries(marks.idCounters).some(([prefix, n]) => (Number(next.idCounters?.[prefix]) || 0) < n)
+        if (marks.version !== (state.version ?? 0) || lowered) throw new HttpError(409, STALE_SERVER)
+        await effects()
+        return saveState(db, next, saved)
       })
     } catch (err) {
-      // Database safeguards for the personnel limits (migration 007).
-      if (/PERSONNEL_SHIFT_FULL|drivers_one_per_shift|UNIQUE constraint failed: drivers\.truck_id/.test(err?.message ?? ''))
-        throw new HttpError(409, 'That shift is already full. Refresh the page to see the current personnel.')
-      if (/PERSONNEL_INVALID_SHIFT/.test(err?.message ?? '')) throw new HttpError(400, 'Shift is not valid.')
-      throw err
+      throw personnelError(err) ?? err
     }
+    // Committed: these fingerprints now describe the database.
+    saved = result.fingerprints
     state = { ...next, version: (next.version ?? 0) + 1 }
     for (const fn of listeners) fn(state.version)
+    return result
   }
 
   // Demo Reset (server/demoReset.js): `restore(db)` changes tables directly
   // inside the write transaction; the data is then loaded again and every
   // open app is told to refresh. Refused if another writer saved meanwhile.
   function replaceFromDatabase(restore) {
-    let result
-    transaction(db, () => {
-      if (readSavedMarks(db).version !== (state.version ?? 0)) throw new HttpError(409, STALE_SERVER)
-      result = restore(db)
-      db.prepare("INSERT INTO meta (key, value) VALUES ('data_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String((state.version ?? 0) + 1))
+    return queue.run(async () => {
+      const result = await db.transaction(async () => {
+        if ((await readSavedMarks(db)).version !== (state.version ?? 0)) throw new HttpError(409, STALE_SERVER)
+        const r = await restore(db)
+        await db.run("INSERT INTO meta (key, value) VALUES ('data_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [String((state.version ?? 0) + 1)])
+        return r
+      })
+      // Tables were changed directly: the next save rewrites every table.
+      saved = null
+      state = await loadState(db)
+      for (const fn of listeners) fn(state.version)
+      return result
     })
-    state = loadState(db)
-    for (const fn of listeners) fn(state.version)
-    return result
   }
 
   const residentById = (id) => state.residents.find((r) => r.id === id)
 
   // ---------- Side effects that must be checked BEFORE saving ----------
-  function precheck(effects) {
+  async function precheck(effects) {
     for (const e of effects) {
       if (e.type === 'createDriverAccount' || e.type === 'setDriverPassword') {
-        const clash = e.email && findAccount(db, 'driver', e.email)
+        const clash = e.email && (await findAccount(db, 'driver', e.email))
         if (clash && clash.ref_id !== e.driverId) throw new HttpError(409, 'Another driver account already uses this email.')
       }
       if (e.type === 'updateResidentAccount') {
         for (const v of [e.fields.phone, e.fields.email].filter(Boolean)) {
-          const clash = findAccount(db, 'resident', v)
+          const clash = await findAccount(db, 'resident', v)
           if (clash && clash.ref_id !== e.residentId) throw new HttpError(409, 'Another account already uses this phone number or email.')
         }
       }
-      if (e.type === 'setResidentPassword' && !getAccountByRef(db, 'resident', e.residentId))
+      if (e.type === 'setResidentPassword' && !(await getAccountByRef(db, 'resident', e.residentId)))
         throw new HttpError(404, 'This resident has no sign-in account.')
       if (e.type === 'updateDriverAccount' && e.fields.email) {
-        const clash = findAccount(db, 'driver', e.fields.email)
+        const clash = await findAccount(db, 'driver', e.fields.email)
         if (clash && clash.ref_id !== e.driverId) throw new HttpError(409, 'Another driver account already uses this email.')
       }
     }
   }
 
-  function runEffects(effects, before, after) {
+  async function runEffects(effects, before, after) {
     for (const e of effects) {
       switch (e.type) {
         case 'createDriverAccount': {
           const created = after.drivers.find((d) => !before.drivers.some((b) => b.id === d.id))
-          if (created) insertAccount(db, { id: `ACC-${created.id}`, role: 'driver', refId: created.id, email: e.email, phone: e.phone, passwordHash: hashPassword(e.password) })
+          if (created) await insertAccount(db, { id: `ACC-${created.id}`, role: 'driver', refId: created.id, email: e.email, phone: e.phone, passwordHash: hashPassword(e.password) })
           break
         }
         case 'setDriverPassword': {
-          if (getAccountByRef(db, 'driver', e.driverId)) updateAccount(db, 'driver', e.driverId, { password_hash: hashPassword(e.password), active: 1 })
-          else insertAccount(db, { id: `ACC-${e.driverId}`, role: 'driver', refId: e.driverId, email: e.email, phone: e.phone, passwordHash: hashPassword(e.password) })
+          if (await getAccountByRef(db, 'driver', e.driverId)) await updateAccount(db, 'driver', e.driverId, { password_hash: hashPassword(e.password), active: 1 })
+          else await insertAccount(db, { id: `ACC-${e.driverId}`, role: 'driver', refId: e.driverId, email: e.email, phone: e.phone, passwordHash: hashPassword(e.password) })
           break
         }
         case 'updateDriverAccount':
-          updateAccount(db, 'driver', e.driverId, e.fields)
+          await updateAccount(db, 'driver', e.driverId, e.fields)
           break
         case 'disableDriverAccount':
-          updateAccount(db, 'driver', e.driverId, { active: 0 })
+          await updateAccount(db, 'driver', e.driverId, { active: 0 })
           break
         case 'updateResidentAccount':
-          updateAccount(db, 'resident', e.residentId, e.fields)
+          await updateAccount(db, 'resident', e.residentId, e.fields)
           break
         case 'setResidentPassword':
-          updateAccount(db, 'resident', e.residentId, { password_hash: hashPassword(e.password) })
+          await updateAccount(db, 'resident', e.residentId, { password_hash: hashPassword(e.password) })
           break
         case 'emailReportUpdate': {
           const report = after.reports.find((r) => r.id === e.reportId)
           const resident = report && residentById(report.residentId)
           if (resident?.email && resident.prefs?.email) {
             const status = { submitted: 'Submitted', 'in-progress': 'Reviewing', resolved: 'Resolved' }[report.status]
-            queueEmail(db, {
+            await queueEmail(db, {
               eventKey: `report:${report.id}:${report.status}:${report.history.length}`,
               to: resident.email,
               subject: `CleanTrack: your report ${report.id} is ${status}`,
@@ -170,7 +223,7 @@ export function createService(db) {
             if (!r.email || !r.prefs?.email) continue
             // A route broadcast: only that route's residents; else by zone.
             if (e.routeId ? residentRouteId(after, r) !== e.routeId : b.zone !== 'All Puroks' && r.purok !== b.zone) continue
-            queueEmail(db, {
+            await queueEmail(db, {
               eventKey: `broadcast:${b.id}:${r.id}`,
               to: r.email,
               subject: `CleanTrack: ${b.subject}`,
@@ -193,32 +246,38 @@ export function createService(db) {
     return { route, sim: computeSimulation({ route, control: simulationOf(data, truckId), results, nowMs, tickMs: data.settings.simulationIntervalMs }) }
   }
 
-  function logTruck(next, truckId, event) {
+  async function logTruck(next, truckId, event) {
     const sim = simulateTruck(next, truckId)?.sim
-    if (sim?.position) logLocation(db, { lat: sim.position.lat, lng: sim.position.lng, status: sim.status, runId: activeRunIdOf(next, truckId), event, truckId })
+    if (sim?.position) await logLocation(db, { lat: sim.position.lat, lng: sim.position.lng, status: sim.status, runId: activeRunIdOf(next, truckId), event, truckId })
   }
 
-  /** Applies an action for a signed-in user. Returns the user's new data snapshot. */
+  /** Applies an action for a signed-in user. Resolves to the user's new data snapshot. */
   function perform(user, rawAction) {
-    const prepared = prepareAction(state, user, rawAction)
-    const { effects } = prepared
-    precheck(effects)
-    // Photos are stored in the uploads table; the record keeps "upl:<id>".
-    const action = storeActionImage(db, user, prepared.action)
-    const hadImage = action !== prepared.action
-    const before = state
-    const next = dataReducer(state, action)
-    if (next !== state) {
-      commit(next, () => runEffects(effects, before, next))
-      if (LOGGED_ACTIONS.has(action.type)) logTruck(state, action.payload?.truckId ?? primaryTruckId(state), action.type)
-      if (hadImage || /photo/i.test(JSON.stringify(rawAction.payload ?? {}))) removeUnusedImages(db, state)
-      kickEmail()
-    }
-    return snapshotFor(user)
+    return queue.run(async () => {
+      const prepared = prepareAction(state, user, rawAction)
+      const { effects } = prepared
+      await precheck(effects)
+      // Photos are stored in the uploads table; the record keeps "upl:<id>".
+      const action = await storeActionImage(db, user, prepared.action)
+      const hadImage = action !== prepared.action
+      const before = state
+      const next = dataReducer(state, action)
+      if (next !== state) {
+        await commit(next, () => runEffects(effects, before, next))
+        if (LOGGED_ACTIONS.has(action.type)) await logTruck(state, action.payload?.truckId ?? primaryTruckId(state), action.type)
+        if (hadImage || /photo/i.test(JSON.stringify(rawAction.payload ?? {}))) await removeUnusedImages(db, state)
+        kickEmail()
+      }
+      return snapshotFor(user)
+    })
   }
 
   // ---------- Residents sign up ----------
-  function register({ name, phone, email = '', street, purok, password }) {
+  function register(details) {
+    return queue.run(() => registerNow(details))
+  }
+
+  async function registerNow({ name, phone, email = '', street, purok, password }) {
     const cleanName = String(name ?? '').trim().replace(/\s+/g, ' ')
     if (cleanName.split(' ').length < 2 || cleanName.length > 60) throw new HttpError(400, 'Enter your first and last name.')
     const p = normalizePhone(String(phone ?? ''))
@@ -230,26 +289,28 @@ export function createService(db) {
     if (!state.route || !(purok && /^Purok \d+$/.test(purok))) throw new HttpError(400, 'Choose your purok.')
     if (String(password ?? '').length < 6) throw new HttpError(400, 'Use at least 6 characters for the password.')
     if (passwordProblem(String(password))) throw new HttpError(400, passwordProblem(String(password)))
-    if (findAccount(db, 'resident', p)) throw new HttpError(409, 'This number already has an account. Sign in instead.')
-    if (e && findAccount(db, 'resident', e)) throw new HttpError(409, 'An account with this email already exists. Sign in instead.')
+    if (await findAccount(db, 'resident', p)) throw new HttpError(409, 'This number already has an account. Sign in instead.')
+    if (e && (await findAccount(db, 'resident', e))) throw new HttpError(409, 'An account with this email already exists. Sign in instead.')
 
     const id = nextId('RES', state.residents, 3)
     const next = dataReducer(state, { type: 'resident/add', payload: { id, name: cleanName, email: e, phone: p, address: `${s}, ${purok}`, purok } })
-    transaction(db, () => insertAccount(db, { id: `ACC-${id}`, role: 'resident', refId: id, email: e, phone: p, passwordHash: hashPassword(password) }))
-    commit(next)
+    // The account and the resident record are saved together: all or nothing.
+    await commit(next, () => insertAccount(db, { id: `ACC-${id}`, role: 'resident', refId: id, email: e, phone: p, passwordHash: hashPassword(password) }))
     return { role: 'resident', refId: id, name: cleanName }
   }
 
   // Driver sign-in status always comes from the accounts table.
-  function withDriverAccounts(s) {
-    const rows = db.prepare("SELECT ref_id, active FROM accounts WHERE role = 'driver'").all()
+  async function withDriverAccounts(s) {
+    const rows = await db.all("SELECT ref_id, active FROM accounts WHERE role = 'driver'")
     const byId = Object.fromEntries(rows.map((r) => [r.ref_id, r.active ? 'active' : 'disabled']))
     return { ...s, drivers: s.drivers.map((d) => ({ ...d, account: byId[d.id] ?? 'none' })) }
   }
 
-  function snapshotFor(user) {
-    const data = viewFor(user.role === 'admin' ? withDriverAccounts(state) : state, user)
-    return { data, version: state.version, email: emailConfig() }
+  /** The data this user may see. Resolves to { data, version, email }. */
+  async function snapshotFor(user) {
+    const current = state
+    const data = viewFor(user.role === 'admin' ? await withDriverAccounts(current) : current, user)
+    return { data, version: current.version, email: emailConfig() }
   }
 
   // ---------- Automatic notifications (in-app + email) ----------
@@ -257,16 +318,16 @@ export function createService(db) {
   const lastNearKey = new Map()
   const lastStopKey = new Map()
 
-  function addAuto(payload) {
+  async function addAuto(payload) {
     const next = dataReducer(state, { type: 'notification/add', payload })
-    if (next !== state) commit(next)
+    if (next !== state) await commit(next)
     return next !== state
   }
 
-  function emailResidents(filter, makeEmail) {
+  async function emailResidents(filter, makeEmail) {
     for (const r of state.residents) {
       if (!r.email || !r.prefs?.email || !filter(r)) continue
-      queueEmail(db, makeEmail(r))
+      await queueEmail(db, makeEmail(r))
     }
   }
 
@@ -275,6 +336,10 @@ export function createService(db) {
   // purok, that purok gets one message per route run of that truck (one
   // purok, one truck). It is never claimed to be real GPS.
   function tick(nowMs = Date.now()) {
+    return queue.run(() => tickNow(nowMs))
+  }
+
+  async function tickNow(nowMs) {
     if (!state) return
     const s = state.settings
 
@@ -298,7 +363,7 @@ export function createService(db) {
         if (nowMs < manilaMoment(date, to24h(first.startTime) || '00:00') - 12 * HOUR) continue
         const when = date === today ? 'today' : 'tomorrow'
         const windows = list.map((c) => c.window).join(' and ')
-        const added = addAuto({
+        const added = await addAuto({
           key: `schedule-${date}-${route.id}`,
           audience: 'resident',
           zone: 'All Puroks',
@@ -310,7 +375,7 @@ export function createService(db) {
           link: { label: 'See pickup days', to: '/resident/schedule' },
         })
         if (added)
-          emailResidents(
+          await emailResidents(
             (r) => routeResidents(r) && r.prefs?.scheduleReminders,
             (r) => ({
               eventKey: `schedule:${date}:${route.id}:${r.id}`,
@@ -329,7 +394,7 @@ export function createService(db) {
       if (s.autoPickupCheck !== false && todays.length && !pickupCancelledBy(today, state.scheduleExceptions)) {
         const askAt = manilaMoment(today, to24h(todays[0].startTime) || '00:00') - HOUR
         if (nowMs >= askAt)
-          addAuto({
+          await addAuto({
             key: `pickup-check-${today}-${route.id}`,
             audience: 'resident',
             zone: 'All Puroks',
@@ -357,7 +422,7 @@ export function createService(db) {
         const key = `near-${truckId}-${sim.startedAt}-${purok}`
         if (key !== lastNearKey.get(truckId)) {
           lastNearKey.set(truckId, key)
-          const added = addAuto({
+          const added = await addAuto({
             key,
             audience: 'resident',
             zone: purok,
@@ -370,7 +435,7 @@ export function createService(db) {
             link: { label: 'See the truck', to: '/resident/track' },
           })
           if (added)
-            emailResidents(
+            await emailResidents(
               // Residents of this truck's route (one purok, one truck).
               (r) => residentRouteId(state, r) === route.id && r.prefs?.truckNearby,
               (r) => ({
@@ -390,7 +455,7 @@ export function createService(db) {
         const key = `${sim.startedAt}-${sim.waitingAt}`
         if (key !== lastStopKey.get(truckId)) {
           lastStopKey.set(truckId, key)
-          logLocation(db, { lat: sim.position.lat, lng: sim.position.lng, status: 'waiting', runId: activeRunIdOf(state, truckId), event: `arrived:${sim.waitingAt}`, truckId })
+          await logLocation(db, { lat: sim.position.lat, lng: sim.position.lng, status: 'waiting', runId: activeRunIdOf(state, truckId), event: `arrived:${sim.waitingAt}`, truckId })
         }
       }
     }
@@ -402,7 +467,7 @@ export function createService(db) {
     if (sending || !emailConfig().configured) return
     sending = true
     processQueue(db)
-      .catch(() => {})
+      .catch((err) => console.error(`[CleanTrack] Email queue failed (${err?.code ?? err?.name ?? 'error'}).`))
       .finally(() => {
         sending = false
       })
@@ -417,6 +482,15 @@ export function createService(db) {
     register,
     snapshotFor,
     tick,
+    /** Jobs waiting or running in the queue. */
+    get pending() {
+      return queue.pending
+    },
+    /** Resolves when every queued job has finished (and any email sending started by them). */
+    async idle() {
+      await queue.idle()
+      while (sending) await new Promise((r) => setTimeout(r, 5))
+    },
     subscribe(fn) {
       listeners.add(fn)
       return () => listeners.delete(fn)

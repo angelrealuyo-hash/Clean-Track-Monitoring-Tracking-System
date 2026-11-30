@@ -11,10 +11,12 @@
 //   GET  /api/admin/reset      may Demo Reset run here? { allowed, reason }
 //   POST /api/admin/reset      Demo Reset (demo database copies only; see server/demoReset.js)
 import express from 'express'
-import { DEFAULT_DB_PATH, openDatabase } from './db.js'
+import { DEFAULT_DB_PATH, openConfiguredDatabase } from './db.js'
 import { createService } from './service.js'
 import { hashPassword, signToken, verifyPassword, verifyToken } from './auth.js'
-import { demoLoginEnabled, passwordFingerprint, passwordProblem, resolveSecret } from './security.js'
+import { demoLoginEnabled, passwordFingerprint, passwordProblem, resolveSecret, strictCredentials } from './security.js'
+import { assertNoPublicPasswords } from './credentials.js'
+import { describeError } from './logSafe.js'
 import { createLoginLimiter, lockedMessage } from './loginLimiter.js'
 import { findAccount, getAccountByRef, recentLocations, updateAccount } from './repository.js'
 import { emailLog, emailConfig } from './email.js'
@@ -27,40 +29,62 @@ import { normalizePhone } from '../src/utils/validate.js'
 export const DEMO_RESET_LOCKED = LOCKED_MESSAGE
 const RESET_COOLDOWN_MS = 10_000
 
-// demoReset (tests only): { baselinePath, mainDbPath } for Demo Reset checks.
-export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = createLoginLimiter(), demoReset = {} } = {}) {
+// Async: opens the configured database (unless `db` is given), loads the data
+// and checks the security settings before the API is returned.
+//   db: a database adapter (server/db.js); default: PostgreSQL when
+//       DATABASE_URL is set, else SQLite. A database opened here is closed by close().
+//   demoReset (tests only): { baselinePath, mainDbPath } for Demo Reset checks.
+export async function createApi({ db, tickMs = 15_000, limiter = createLoginLimiter(), demoReset = {} } = {}) {
+  const ownsDb = !db
+  db ??= await openConfiguredDatabase()
+  let service, secret
+  try {
+    // Production, PostgreSQL and demo mode refuse to start without a strong
+    // CLEANTRACK_SECRET (server/security.js), checked before anything is written.
+    secret = await resolveSecret(db)
+    service = await createService(db)
+    // PostgreSQL and demo mode never run with the public demo passwords (server/credentials.js).
+    if (db.dialect === 'postgres' || strictCredentials()) await assertNoPublicPasswords(db)
+  } catch (err) {
+    if (ownsDb) await db.close()
+    throw err
+  }
   const demoResetPaths = { baselinePath: demoReset.baselinePath ?? DEMO_BASELINE_PATH, mainDbPath: demoReset.mainDbPath ?? DEFAULT_DB_PATH }
-  const service = createService(db)
-  // Production refuses to start without a strong CLEANTRACK_SECRET (server/security.js).
-  const secret = resolveSecret(db)
   const api = express.Router()
   api.use(express.json({ limit: '1mb' }))
 
-  // Background job: automatic notifications + email queue. Cleared by close().
+  // Background job: automatic notifications + email queue (in the service's
+  // one-at-a-time queue). A tick is skipped while the previous one still waits
+  // or runs. Cleared by close().
+  let ticking = false
   const timer = tickMs ? setInterval(() => safeTick(), tickMs) : null
-  function safeTick() {
+  async function safeTick() {
+    if (ticking) return
+    ticking = true
     try {
-      service.tick()
+      await service.tick()
     } catch (err) {
-      console.error('CleanTrack tick failed:', err)
+      console.error('CleanTrack tick failed:', describeError(err))
+    } finally {
+      ticking = false
     }
   }
 
-  const userFromToken = (token) => {
+  const userFromToken = async (token) => {
     const payload = verifyToken(secret, token)
     if (!payload) return null
     // The account must still exist and be active (e.g. a disabled driver), and
     // the token must be from its current password: changing a password ends
     // the account's other sessions.
-    const account = getAccountByRef(db, payload.role, payload.refId)
+    const account = await getAccountByRef(db, payload.role, payload.refId)
     if (!account || !account.active) return null
     if (payload.pv !== passwordFingerprint(secret, account.password_hash)) return null
     return { role: payload.role, refId: payload.refId, name: payload.name }
   }
 
-  const requireUser = (roles) => (req, res, next) => {
+  const requireUser = (roles) => async (req, res, next) => {
     const header = req.get('authorization') ?? ''
-    const user = userFromToken(header.startsWith('Bearer ') ? header.slice(7) : '')
+    const user = await userFromToken(header.startsWith('Bearer ') ? header.slice(7) : '')
     if (!user) return res.status(401).json({ error: 'Please sign in again.' })
     if (roles && !roles.includes(user.role)) return res.status(403).json({ error: 'You are not allowed to do that.' })
     req.user = user
@@ -73,9 +97,9 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
     return list.find((x) => x.id === refId)?.name ?? ''
   }
 
-  const issue = (role, refId) => {
+  const issue = async (role, refId) => {
     const user = { role, refId, name: nameFor(role, refId) }
-    const account = getAccountByRef(db, role, refId)
+    const account = await getAccountByRef(db, role, refId)
     const pv = passwordFingerprint(secret, account.password_hash)
     return { token: signToken(secret, { ...user, pv }), user: { ...user, ...(role === 'admin' ? { title: demoUsers.admin.title, initials: demoUsers.admin.initials } : {}) } }
   }
@@ -97,7 +121,7 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
   }
 
   // ---------- Auth ----------
-  api.post('/auth/login', (req, res) => {
+  api.post('/auth/login', async (req, res) => {
     const { role, identifier, password } = req.body ?? {}
     if (!['admin', 'driver', 'resident'].includes(role) || typeof identifier !== 'string' || typeof password !== 'string')
       return res.status(400).json({ error: 'Enter your sign-in details.' })
@@ -108,20 +132,20 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
     if (refuseIfLocked(res, [keys.account, keys.ip])) return
     // Residents may also sign in with their mobile number in any common format.
     const phone = role === 'resident' ? normalizePhone(id) : null
-    const account = findAccount(db, role, id.toLowerCase()) ?? (phone ? findAccount(db, role, phone) : null)
+    const account = (await findAccount(db, role, id.toLowerCase())) ?? (phone ? await findAccount(db, role, phone) : null)
     if (!account || password.length > 1024 || !verifyPassword(password, account.password_hash)) {
       limiter.recordFailure(keys)
       return res.status(401).json({ error: 'Wrong email or password.' })
     }
     limiter.recordSuccess(keys)
     if (!account.active) return res.status(403).json({ error: 'This account is disabled. Please contact the barangay office.' })
-    res.json(issue(role, account.ref_id))
+    res.json(await issue(role, account.ref_id))
   })
 
-  api.post('/auth/register', (req, res, next) => {
+  api.post('/auth/register', async (req, res, next) => {
     try {
-      const user = service.register(req.body ?? {})
-      res.status(201).json(issue('resident', user.refId))
+      const user = await service.register(req.body ?? {})
+      res.status(201).json(await issue('resident', user.refId))
     } catch (err) {
       next(err)
     }
@@ -132,11 +156,11 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
   // Change your own password (any role). Requires the current password (with
   // the same attempt limits as sign-in). Other sessions of this account end;
   // this one continues with the new token returned.
-  api.post('/auth/password', requireUser(), (req, res) => {
+  api.post('/auth/password', requireUser(), async (req, res) => {
     const { current, next } = req.body ?? {}
     const keys = { account: `pw:${req.user.role}:${req.user.refId}`, ip: clientIp(req) }
     if (refuseIfLocked(res, [keys.account, keys.ip])) return
-    const account = getAccountByRef(db, req.user.role, req.user.refId)
+    const account = await getAccountByRef(db, req.user.role, req.user.refId)
     if (!account || typeof current !== 'string' || current.length > 1024 || !verifyPassword(current, account.password_hash)) {
       limiter.recordFailure(keys)
       return res.status(400).json({ error: 'Your current password is not correct.' })
@@ -145,8 +169,8 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
     const problem = passwordProblem(next)
     if (problem) return res.status(400).json({ error: problem.replace('the password', 'the new password') })
     if (next === current) return res.status(400).json({ error: 'Choose a new password that is different from the current one.' })
-    updateAccount(db, req.user.role, req.user.refId, { password_hash: hashPassword(next) })
-    res.json({ ok: true, token: issue(req.user.role, req.user.refId).token })
+    await updateAccount(db, req.user.role, req.user.refId, { password_hash: hashPassword(next) })
+    res.json({ ok: true, token: (await issue(req.user.role, req.user.refId)).token })
   })
 
   // Demo sign-in without a password: DEVELOPMENT ONLY, and only when the
@@ -154,28 +178,28 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
   // production. The demo screens' buttons use it; no password is in the app.
   const DEMO_REF = { admin: 'ADMIN', driver: demoUsers.driver.id, resident: demoUsers.resident.id }
   api.get('/auth/demo', (req, res) => res.json({ enabled: demoLoginEnabled() }))
-  api.post('/auth/demo', (req, res) => {
+  api.post('/auth/demo', async (req, res) => {
     if (!demoLoginEnabled()) return res.status(404).json({ error: 'Demo sign-in is turned off.' })
     const role = req.body?.role
-    const account = DEMO_REF[role] && getAccountByRef(db, role, DEMO_REF[role])
+    const account = DEMO_REF[role] && (await getAccountByRef(db, role, DEMO_REF[role]))
     if (!account || !account.active) return res.status(404).json({ error: 'The demo account is not available.' })
-    res.json(issue(role, account.ref_id))
+    res.json(await issue(role, account.ref_id))
   })
 
   // ---------- Data ----------
-  api.get('/state', requireUser(), (req, res) => res.json(service.snapshotFor(req.user)))
+  api.get('/state', requireUser(), async (req, res) => res.json(await service.snapshotFor(req.user)))
 
-  api.post('/actions', requireUser(), (req, res, next) => {
+  api.post('/actions', requireUser(), async (req, res, next) => {
     try {
-      res.json(service.perform(req.user, req.body))
+      res.json(await service.perform(req.user, req.body))
     } catch (err) {
       next(err)
     }
   })
 
   // Live updates: tells open screens to reload their snapshot.
-  api.get('/events', (req, res) => {
-    const user = userFromToken(String(req.query.token ?? ''))
+  api.get('/events', async (req, res) => {
+    const user = await userFromToken(String(req.query.token ?? ''))
     if (!user) return res.status(401).end()
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
     res.flushHeaders?.()
@@ -190,8 +214,8 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
 
   // ---------- Images (report photos, profile pictures) ----------
   // Only for signed-in users allowed to see that image (never public).
-  api.get('/images/:id', requireUser(), (req, res) => {
-    const row = getImage(db, req.params.id)
+  api.get('/images/:id', requireUser(), async (req, res) => {
+    const row = await getImage(db, req.params.id)
     if (!row) return res.status(404).json({ error: 'Image not found.' })
     if (!canViewImage(req.user, row, service.state)) return res.status(403).json({ error: 'You are not allowed to see this image.' })
     res.set({ 'Content-Type': row.mime, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' })
@@ -199,20 +223,20 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
   })
 
   // ---------- Admin tools ----------
-  api.get('/admin/email-log', requireUser(['admin']), (req, res) => res.json({ config: emailConfig(), entries: emailLog(db) }))
+  api.get('/admin/email-log', requireUser(['admin']), async (req, res) => res.json({ config: emailConfig(), entries: await emailLog(db) }))
   // ?truck=TRK-02 limits the history to one truck.
-  api.get('/admin/locations', requireUser(['admin']), (req, res) => {
+  api.get('/admin/locations', requireUser(['admin']), async (req, res) => {
     const truck = typeof req.query.truck === 'string' && /^[A-Za-z0-9-]{1,12}$/.test(req.query.truck) ? req.query.truck : null
-    res.json({ entries: recentLocations(db, 25, truck) })
+    res.json({ entries: await recentLocations(db, 25, truck) })
   })
   // Demo Reset (server/demoReset.js): only on a marked demo database copy,
   // never in production or where Supabase/PostgreSQL is configured; checked
   // here on every request. Locked by default (e.g. the main database).
-  api.get('/admin/reset', requireUser(['admin']), (req, res) => res.json(demoResetStatus(db, demoResetPaths)))
+  api.get('/admin/reset', requireUser(['admin']), async (req, res) => res.json(await demoResetStatus(db, demoResetPaths)))
   let resetRunning = false
   let lastReset = 0
-  api.post('/admin/reset', requireUser(['admin']), (req, res, next) => {
-    const status = demoResetStatus(db, demoResetPaths)
+  api.post('/admin/reset', requireUser(['admin']), async (req, res, next) => {
+    const status = await demoResetStatus(db, demoResetPaths)
     if (!status.allowed) return res.status(403).json({ error: status.reason === LOCKED_MESSAGE ? DEMO_RESET_LOCKED : status.reason })
     if (req.body?.confirm !== CONFIRM_PHRASE) return res.status(400).json({ error: `Type ${CONFIRM_PHRASE} to confirm the reset.` })
     // One reset at a time, and not twice in a row by accident.
@@ -220,7 +244,7 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
     if (Date.now() - lastReset < RESET_COOLDOWN_MS) return res.status(429).json({ error: 'The demo data was just reset. Please wait a few seconds.' })
     resetRunning = true
     try {
-      const counts = withBaseline(db, demoResetPaths.baselinePath, () => service.replaceFromDatabase((d) => restoreActivity(d)))
+      const counts = await withBaseline(db, demoResetPaths.baselinePath, () => service.replaceFromDatabase((d) => restoreActivity(d)))
       lastReset = Date.now()
       res.json({ ok: true, restored: counts })
     } catch (err) {
@@ -237,7 +261,8 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.message })
     if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'That upload is too large.' })
     if (err instanceof SyntaxError) return res.status(400).json({ error: 'Invalid request.' })
-    console.error('CleanTrack API error:', err)
+    // Log-safe: codes and names only, never values (server/logSafe.js).
+    console.error('CleanTrack API error:', describeError(err))
     res.status(500).json({ error: 'Something went wrong on the server. Please try again.' })
   })
 
@@ -245,8 +270,11 @@ export function createApi({ db = openDatabase(), tickMs = 15_000, limiter = crea
     router: api,
     service,
     db,
-    close() {
+    /** Stops the background job, waits for queued work, and closes a database opened by createApi. */
+    async close() {
       if (timer) clearInterval(timer)
+      await service.idle()
+      if (ownsDb) await db.close()
     },
   }
 }

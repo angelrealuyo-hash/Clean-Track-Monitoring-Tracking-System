@@ -12,6 +12,8 @@
 //   6. the demo baseline file exists, is a demo baseline, has the same schema
 //      version, and passes an integrity check.
 // The server checks this on every request; hiding the button is not relied on.
+// Demo Reset is SQLite-only: on a PostgreSQL database it is always refused
+// (the PostgreSQL demo seed/reset comes in a later phase).
 //
 // What a reset changes:
 //   - activity created while testing: collection runs and records, resident
@@ -81,37 +83,42 @@ export const PRESERVED_TABLES = [
 const PRODUCTION_DB_SETTINGS = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_DB_URL', 'SUPABASE_PROJECT_REF', 'DATABASE_URL', 'POSTGRES_URL', 'PGHOST', 'PGDATABASE']
 
 export const LOCKED_MESSAGE = 'Demo Reset is locked to protect system data. No records were changed.'
+export const POSTGRES_LOCKED_MESSAGE = 'Demo Reset is not available on a PostgreSQL database. No records were changed.'
 
-/** The database file behind this connection (null for in-memory). */
+/** The database file behind this connection (null for in-memory or PostgreSQL). */
 export function databaseFile(db) {
   const file = db.location?.()
   return file ? resolve(file) : null
 }
 
-const metaValue = (db, key) => db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value ?? null
-const migrations = (db) => db.prepare('SELECT name FROM schema_migrations ORDER BY name').all().map((r) => r.name).join(',')
+// db: the server's database adapter; base: the baseline file (node:sqlite, read-only).
+const metaValue = async (db, key) => (await db.get('SELECT value FROM meta WHERE key = ?', [key]))?.value ?? null
+const migrations = async (db) => (await db.all('SELECT name FROM schema_migrations ORDER BY name')).map((r) => r.name).join(',')
+const baseMetaValue = (base, key) => base.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value ?? null
+const baseMigrations = (base) => base.prepare('SELECT name FROM schema_migrations ORDER BY name').all().map((r) => r.name).join(',')
 
 /**
  * May this server reset this database? { allowed, reason }. `reason` is a
  * plain sentence for the office; it never contains secret values.
  */
-export function demoResetStatus(db, { baselinePath = DEMO_BASELINE_PATH, mainDbPath = DEFAULT_DB_PATH } = {}) {
+export async function demoResetStatus(db, { baselinePath = DEMO_BASELINE_PATH, mainDbPath = DEFAULT_DB_PATH } = {}) {
   const no = (why) => ({ allowed: false, reason: why })
   if (isProduction()) return no('Demo Reset is never available in production.')
+  if (db.dialect !== 'sqlite') return no(POSTGRES_LOCKED_MESSAGE)
   if (process.env.CLEANTRACK_DEMO_RESET !== 'true') return no(LOCKED_MESSAGE)
   const found = PRODUCTION_DB_SETTINGS.filter((k) => process.env[k])
   if (found.length) return no(`Demo Reset is off because a Supabase/PostgreSQL setting is present (${found.join(', ')}). It never runs where a production database could be connected.`)
   const file = databaseFile(db)
   if (!file) return no('Demo Reset only works on a demo database file.')
   if (file === resolve(mainDbPath)) return no('This is the main database (server/data/cleantrack.db). Demo Reset only works on the demo copy: run "npm run demo:setup", then "npm run dev:demo".')
-  if (metaValue(db, DEMO_MARK) !== 'true') return no('This database is not marked as a demo copy. Create one with "npm run demo:setup".')
+  if ((await metaValue(db, DEMO_MARK)) !== 'true') return no('This database is not marked as a demo copy. Create one with "npm run demo:setup".')
   if (!existsSync(baselinePath) || !statSync(baselinePath).isFile()) return no('The demo starting point is missing. Run "npm run demo:setup" again.')
   let base
   try {
     base = new DatabaseSync(baselinePath, { readOnly: true })
-    if (metaValue(base, BASELINE_MARK) !== 'true') return no('The demo starting point file is not a demo baseline.')
+    if (baseMetaValue(base, BASELINE_MARK) !== 'true') return no('The demo starting point file is not a demo baseline.')
     if (base.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') return no('The demo starting point file is damaged. Run "npm run demo:setup" again.')
-    if (migrations(base) !== migrations(db)) return no('The demo starting point is from another database version. Run "npm run demo:setup" again.')
+    if (baseMigrations(base) !== (await migrations(db))) return no('The demo starting point is from another database version. Run "npm run demo:setup" again.')
   } catch {
     return no('The demo starting point could not be read. Run "npm run demo:setup" again.')
   } finally {
@@ -124,12 +131,13 @@ export function demoResetStatus(db, { baselinePath = DEMO_BASELINE_PATH, mainDbP
  * Makes the baseline readable as `demo_baseline` while fn runs (SQLite cannot
  * attach a file inside a transaction, so this wraps the write transaction).
  */
-export function withBaseline(db, baselinePath, fn) {
-  db.prepare('ATTACH DATABASE ? AS demo_baseline').run(baselinePath)
+export async function withBaseline(db, baselinePath, fn) {
+  if (db.dialect !== 'sqlite') throw new Error(POSTGRES_LOCKED_MESSAGE)
+  await db.run('ATTACH DATABASE ? AS demo_baseline', [baselinePath])
   try {
-    return fn()
+    return await fn()
   } finally {
-    db.exec('DETACH DATABASE demo_baseline')
+    await db.exec('DETACH DATABASE demo_baseline')
   }
 }
 
@@ -138,31 +146,33 @@ export function withBaseline(db, baselinePath, fn) {
  * truck's simulation to idle. Runs inside the caller's write transaction.
  * Returns { table: rows now } for the restored tables.
  */
-export function restoreActivity(db) {
+export async function restoreActivity(db) {
+  if (db.dialect !== 'sqlite') throw new Error(POSTGRES_LOCKED_MESSAGE)
   const counts = {}
   for (const t of [...ACTIVITY_TABLES, ...ROUTE_TABLES]) {
-    db.exec(`DELETE FROM main."${t}"`)
-    db.exec(`INSERT INTO main."${t}" SELECT * FROM demo_baseline."${t}"`)
-    counts[t] = db.prepare(`SELECT COUNT(*) n FROM main."${t}"`).get().n
+    await db.exec(`DELETE FROM main."${t}"`)
+    await db.exec(`INSERT INTO main."${t}" SELECT * FROM demo_baseline."${t}"`)
+    counts[t] = (await db.get(`SELECT COUNT(*) n FROM main."${t}"`)).n
   }
   // Route assignments as in the baseline. One truck per route (unique), so
   // baseline trucks are cleared first; a truck or resident added after the
   // baseline keeps its route only if it still exists and is not a baseline
   // truck's route.
-  db.exec('UPDATE main.trucks SET route_id = NULL WHERE id IN (SELECT id FROM demo_baseline.trucks)')
-  db.exec('UPDATE main.trucks SET route_id = NULL WHERE route_id IS NOT NULL AND (route_id NOT IN (SELECT id FROM main.routes) OR route_id IN (SELECT route_id FROM demo_baseline.trucks WHERE route_id IS NOT NULL))')
-  db.exec('UPDATE main.trucks SET route_id = (SELECT b.route_id FROM demo_baseline.trucks b WHERE b.id = main.trucks.id) WHERE id IN (SELECT id FROM demo_baseline.trucks)')
-  db.exec('UPDATE main.residents SET route_id = (SELECT b.route_id FROM demo_baseline.residents b WHERE b.id = main.residents.id) WHERE id IN (SELECT id FROM demo_baseline.residents)')
-  db.exec('UPDATE main.residents SET route_id = NULL WHERE route_id IS NOT NULL AND route_id NOT IN (SELECT id FROM main.routes)')
-  counts.trucks_with_route = db.prepare('SELECT COUNT(*) n FROM main.trucks WHERE route_id IS NOT NULL').get().n
-  counts.residents_with_route = db.prepare('SELECT COUNT(*) n FROM main.residents WHERE route_id IS NOT NULL').get().n
+  await db.exec('UPDATE main.trucks SET route_id = NULL WHERE id IN (SELECT id FROM demo_baseline.trucks)')
+  await db.exec('UPDATE main.trucks SET route_id = NULL WHERE route_id IS NOT NULL AND (route_id NOT IN (SELECT id FROM main.routes) OR route_id IN (SELECT route_id FROM demo_baseline.trucks WHERE route_id IS NOT NULL))')
+  await db.exec('UPDATE main.trucks SET route_id = (SELECT b.route_id FROM demo_baseline.trucks b WHERE b.id = main.trucks.id) WHERE id IN (SELECT id FROM demo_baseline.trucks)')
+  await db.exec('UPDATE main.residents SET route_id = (SELECT b.route_id FROM demo_baseline.residents b WHERE b.id = main.residents.id) WHERE id IN (SELECT id FROM demo_baseline.residents)')
+  await db.exec('UPDATE main.residents SET route_id = NULL WHERE route_id IS NOT NULL AND route_id NOT IN (SELECT id FROM main.routes)')
+  counts.trucks_with_route = (await db.get('SELECT COUNT(*) n FROM main.trucks WHERE route_id IS NOT NULL')).n
+  counts.residents_with_route = (await db.get('SELECT COUNT(*) n FROM main.residents WHERE route_id IS NOT NULL')).n
   // Pictures the restored records use come back too (none are removed).
-  db.exec('INSERT OR IGNORE INTO main.uploads SELECT * FROM demo_baseline.uploads')
+  // (WHERE true: SQLite needs it before ON CONFLICT in INSERT ... SELECT.)
+  await db.exec('INSERT INTO main.uploads SELECT * FROM demo_baseline.uploads WHERE true ON CONFLICT DO NOTHING')
   // A demo copy never sends (or re-sends) email from restored records.
-  db.exec("UPDATE main.email_log SET status = 'not_configured', next_attempt_at = NULL WHERE status IN ('queued', 'failed')")
+  await db.exec("UPDATE main.email_log SET status = 'not_configured', next_attempt_at = NULL WHERE status IN ('queued', 'failed')")
   // Every truck back at the depot with no open route.
-  db.exec("UPDATE main.truck_sessions SET sim_status = 'idle', started_at = NULL, paused_at = NULL, stopped_at = NULL, paused_ms = 0, active_run_id = NULL")
-  db.exec("UPDATE main.simulation_state SET status = 'idle', started_at = NULL, paused_at = NULL, stopped_at = NULL, paused_ms = 0")
-  db.prepare("INSERT INTO main.meta (key, value) VALUES ('active_run_id', '') ON CONFLICT(key) DO UPDATE SET value = ''").run()
+  await db.exec("UPDATE main.truck_sessions SET sim_status = 'idle', started_at = NULL, paused_at = NULL, stopped_at = NULL, paused_ms = 0, active_run_id = NULL")
+  await db.exec("UPDATE main.simulation_state SET status = 'idle', started_at = NULL, paused_at = NULL, stopped_at = NULL, paused_ms = 0")
+  await db.exec("INSERT INTO main.meta (key, value) VALUES ('active_run_id', '') ON CONFLICT (key) DO UPDATE SET value = ''")
   return counts
 }

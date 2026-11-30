@@ -23,7 +23,7 @@ const IMAGE_ACTIONS = {
 export const isRef = (v) => typeof v === 'string' && /^upl:[a-f0-9]{32}$/.test(v)
 
 /** Stores a data-URL photo in the action (if any) and returns the action with "upl:<id>" instead. */
-export function storeActionImage(db, user, action) {
+export async function storeActionImage(db, user, action) {
   const rule = IMAGE_ACTIONS[action.type]
   if (!rule) return action
   const p = action.payload
@@ -35,7 +35,8 @@ export function storeActionImage(db, user, action) {
   const data = Buffer.from(m[2], 'base64')
   if (data.length > MAX_BYTES) throw new HttpError(400, 'Photo is too large (max 500 KB after resizing).')
   const id = randomBytes(16).toString('hex')
-  db.prepare('INSERT INTO uploads (id, kind, owner_id, mime, data, size, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?)').run(
+  // bytea on PostgreSQL, BLOB on SQLite: the Buffer is stored as is.
+  await db.run('INSERT INTO uploads (id, kind, owner_id, mime, data, size, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?)', [
     id,
     rule.kind,
     String(rule.owner(p) ?? 'none'),
@@ -44,7 +45,7 @@ export function storeActionImage(db, user, action) {
     data.length,
     `${user.role}:${user.refId}`,
     new Date().toISOString(),
-  )
+  ])
   const ref = `upl:${id}`
   const payload = holder === p ? { ...p, photo: ref } : { ...p, patch: { ...p.patch, photo: ref } }
   return { ...action, payload }
@@ -70,20 +71,19 @@ export function canViewImage(user, row, state) {
   }
 }
 
-export function getImage(db, id) {
+export async function getImage(db, id) {
   if (!/^[a-f0-9]{32}$/.test(id)) return null
-  return db.prepare('SELECT id, kind, owner_id, mime, data FROM uploads WHERE id = ?').get(id) ?? null
+  return (await db.get('SELECT id, kind, owner_id, mime, data FROM uploads WHERE id = ?', [id])) ?? null
 }
 
 /** Removes images no record points to any more (e.g. a replaced profile picture). */
-export function removeUnusedImages(db, state) {
+export async function removeUnusedImages(db, state) {
   const used = new Set([...JSON.stringify(state).matchAll(/upl:([a-f0-9]{32})/g)].map((m) => m[1]))
-  const all = db.prepare('SELECT id FROM uploads').all().map((r) => r.id)
-  const del = db.prepare('DELETE FROM uploads WHERE id = ?')
+  const all = (await db.all('SELECT id FROM uploads')).map((r) => r.id)
   let n = 0
   for (const id of all) {
     if (used.has(id)) continue
-    del.run(id)
+    await db.run('DELETE FROM uploads WHERE id = ?', [id])
     n++
   }
   return n

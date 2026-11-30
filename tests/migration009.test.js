@@ -15,7 +15,7 @@ import { withoutLegacy } from '../src/store/fleet.js'
 import { normalizeSchedule } from '../src/data/schedule.js'
 
 // node:sqlite rows have no prototype; compare them as plain objects.
-const rows = (db, sql) => db.prepare(sql).all().map((r) => ({ ...r }))
+const rows = (db, sql) => (db.raw ?? db).prepare(sql).all().map((r) => ({ ...r }))
 
 const MIGRATIONS = join(import.meta.dirname, '../server/migrations')
 const dir = mkdtempSync(join(tmpdir(), 'cleantrack-m009-'))
@@ -95,13 +95,13 @@ function sameOriginalData(db, before, { skip = [], afterSave = false } = {}) {
     if (skip.includes(table)) continue
     const cols = afterSave ? b.cols.filter((c) => c !== AUTO_IDS[table]) : b.cols
     const hash = (rows) => createHash('sha256').update(rows.map((r) => JSON.stringify(cols.map((c) => r[c]))).sort().join('\n')).digest('hex')
-    const now = db.prepare(`SELECT * FROM "${table}"`).all()
+    const now = (db.raw ?? db).prepare(`SELECT * FROM "${table}"`).all()
     assert.equal(now.length, b.n, `${table}: row count`)
     assert.equal(hash(now), hash(b.rows), `${table}: contents`)
   }
 }
 
-test('009 keeps every existing record and moves the single session to TRK-01', () => {
+test('009 keeps every existing record and moves the single session to TRK-01', async () => {
   const path = join(dir, 'real-shaped.db')
   const old = pre009Database(path)
   addRealisticData(old)
@@ -116,7 +116,7 @@ test('009 keeps every existing record and moves the single session to TRK-01', (
   sameOriginalData(db, before, { skip: ['schema_migrations'] })
   // 009 and every later migration are applied (one record each).
   const later = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql') && f >= '009').length
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM schema_migrations').get().n, before.schema_migrations.n + later)
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM schema_migrations').get().n, before.schema_migrations.n + later)
 
   assert.deepEqual(rows(db, 'SELECT * FROM truck_sessions'), [
     { truck_id: 'TRK-01', sim_status: 'running', started_at: '2026-11-03T15:05:45.632Z', paused_at: null, stopped_at: null, paused_ms: 744, active_run_id: 'RUN-2026-10-28-01' },
@@ -126,7 +126,7 @@ test('009 keeps every existing record and moves the single session to TRK-01', (
   assert.deepEqual(rows(db, 'SELECT DISTINCT truck_id FROM notifications'), [{ truck_id: null }], 'old notifications are not about one truck')
 
   // The app reads the migrated data: four trucks, TRK-01 keeps everything.
-  const s = loadState(db)
+  const s = await loadState(db)
   assert.deepEqual(s.trucks.map((t) => [t.id, t.plateNumber, t.routeId, t.driverId]), [
     ['TRK-01', 'ABC-1024', 'RT-01', 'DRV-01'],
     ['TRK-02', 'ABC-765', null, null],
@@ -146,23 +146,23 @@ test('009 keeps every existing record and moves the single session to TRK-01', (
 
   // Saving and loading again changes nothing (the save mirror keeps the
   // pre-009 single-truck rows in step for a rollback).
-  saveState(db, s)
-  const again = loadState(db)
+  await saveState(db, s)
+  const again = await loadState(db)
   const { version: _v1, savedAt: _s1, ...a } = withoutLegacy(s)
   const { version: _v2, savedAt: _s2, ...b } = withoutLegacy(again)
   assert.deepEqual(b, a)
   sameOriginalData(db, before, { skip: ['schema_migrations', 'meta'], afterSave: true })
-  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'active_run_id'").get().value, 'RUN-2026-10-28-01')
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM truck_sessions').get().n, 4)
-  db.close()
+  assert.equal(db.raw.prepare("SELECT value FROM meta WHERE key = 'active_run_id'").get().value, 'RUN-2026-10-28-01')
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM truck_sessions').get().n, 4)
+  db.raw.close()
 
   // Opening again does not apply 009 a second time.
   const reopened = openDatabase(path)
-  assert.equal(reopened.prepare("SELECT COUNT(*) n FROM schema_migrations WHERE name = '009_multi_truck.sql'").get().n, 1)
-  reopened.close()
+  assert.equal(reopened.raw.prepare("SELECT COUNT(*) n FROM schema_migrations WHERE name = '009_multi_truck.sql'").get().n, 1)
+  reopened.raw.close()
 })
 
-test('009 on a database where no truck has a route, and on an empty database', () => {
+test('009 on a database where no truck has a route, and on an empty database', async () => {
   const path = join(dir, 'no-route.db')
   const old = pre009Database(path)
   addRealisticData(old, { withRoute: false })
@@ -170,11 +170,11 @@ test('009 on a database where no truck has a route, and on an empty database', (
   old.close()
   const db = openDatabase(path)
   sameOriginalData(db, before, { skip: ['schema_migrations'] })
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM truck_sessions').get().n, 0, 'no truck to carry the session to')
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM location_history WHERE truck_id IS NULL').get().n, 2, 'GPS points stay unassigned')
-  db.close()
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM truck_sessions').get().n, 0, 'no truck to carry the session to')
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM location_history WHERE truck_id IS NULL').get().n, 2, 'GPS points stay unassigned')
+  db.raw.close()
 
   const empty = openDatabase(join(dir, 'empty.db'))
-  assert.equal(empty.prepare('SELECT COUNT(*) n FROM truck_sessions').get().n, 0)
-  empty.close()
+  assert.equal(empty.raw.prepare('SELECT COUNT(*) n FROM truck_sessions').get().n, 0)
+  empty.raw.close()
 })

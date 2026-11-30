@@ -24,7 +24,7 @@ const dbPath = join(dir, 'test.db')
 let server, base, api, db
 async function startServer() {
   db = openDatabase(dbPath)
-  api = createApi({ db, tickMs: 0 })
+  api = await createApi({ db, tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -266,7 +266,7 @@ test('reports, answers and messages carry the route, truck and trip', async () =
 
   // "Truck is coming" records the truck's route.
   await ok(act(await driver(), 'sim/start', {}), 'sim')
-  api.service.tick()
+  await api.service.tick()
   const s = await state(adm)
   const near = s.notifications.find((n) => n.kind === 'proximity')
   assert.equal(near.routeId, 'RT-01')
@@ -288,7 +288,7 @@ test('everything is saved: schedules, routes chosen, trip links survive a restar
   assert.deepEqual(s.collectionFeedback, before.collectionFeedback)
   assert.deepEqual(s.notifications.map((n) => [n.id, n.routeId ?? null]), before.notifications.map((n) => [n.id, n.routeId ?? null]))
   // The database also refuses a second trip for the same schedule and day.
-  assert.throws(() => db.prepare('UPDATE collection_runs SET schedule_id = ? WHERE schedule_id = ?').run(ids.evening, ids.early), /UNIQUE/)
+  assert.throws(() => db.raw.prepare('UPDATE collection_runs SET schedule_id = ? WHERE schedule_id = ?').run(ids.evening, ids.early), /UNIQUE/)
   // Demo Reset stays locked.
   assert.equal((await call('/admin/reset', { token: await admin(), body: {} })).status, 403)
 })

@@ -12,23 +12,39 @@
 - **Rehearsed** on a local PostgreSQL 16 container with a copy of the real data (267 rows, 28 tables): every value in
   every row identical after loading; a second load refused; the database rules enforced; a browser role (`anon`)
   sees 0 rows. The container and the export file were deleted afterwards.
-- **Not done yet:** the server still reads and writes SQLite. Switching it to PostgreSQL is a separate step (below)
-  that needs your decision and your Supabase credentials.
+- **PostgreSQL support in the server (S1, tested locally):** the server uses PostgreSQL when its environment sets
+  `DATABASE_URL`, and SQLite (unchanged, the default) otherwise. One adapter (`server/db.js`) gives both the same
+  async operations; `?` placeholders become `$1, $2, ...`; BIGINT values come back as exact numbers; saves rewrite
+  only the tables that changed, in one transaction with a database-wide write lock; one queue runs actions,
+  sign-ups, the background job and Demo Reset one at a time. Tested with `npm run test:pg` on a throwaway local
+  PostgreSQL 16 (Docker), never on Supabase.
+- **Schema:** `supabase/migrations/20261130000000_order_columns.sql` adds `trucks.seq` and `routes.seq` (stable
+  order; SQLite migration `011_order_columns.sql` does the same). The server **checks** the schema on startup and
+  refuses to start if a migration is missing; it **never changes** a PostgreSQL schema itself.
+- **Not done yet:** nothing has been applied to the Supabase project. Demo data and the PostgreSQL demo reset come
+  in later phases (S3/S4).
 
 ## Security rules
 
 - Row level security is **on** for every CleanTrack table with **no policies**: the Supabase `anon` /
   `authenticated` keys used in browsers can read or change nothing.
-- Only the server may use the database, with the **service-role key or database password kept in the server's
-  environment** (`.env`, never committed). Never put them in frontend code or in `VITE_*` variables.
+- Only the server may use the database, with the **database connection string (`DATABASE_URL`) kept in the
+  server's environment** (`.env`, never committed). Never put it in frontend code or in `VITE_*` variables. The
+  server needs no Supabase API key (no service-role key, no anon key).
+- On PostgreSQL (and in demo mode, `CLEANTRACK_DEMO_MODE=true`) the deployment rules apply:
+  `CLEANTRACK_SECRET` is required; a new database's admin password comes from `CLEANTRACK_ADMIN_PASSWORD`
+  (12+ characters, never a public demo password); new passwords need 12+ characters; the server **refuses to
+  start** if any account uses one of the public demo passwords in `server/demoAccounts.js`; password-free demo
+  sign-in is off; Demo Reset is locked.
 - Export files contain your records (accounts include password hashes). Keep them private and delete them after
   loading; `*.cleantrack-export.sql` is git-ignored.
 
 ## Copying the data (when you decide to)
 
 1. Create the Supabase project (region: Singapore is closest to Taguig).
-2. Apply the schema: Supabase dashboard → SQL Editor → paste and run
-   `supabase/migrations/20261126000000_cleantrack_schema.sql` (or `supabase db push` with the Supabase CLI).
+2. Apply the schema with the migration command (it records each file in `schema_migrations`, which the server
+   checks): with `DATABASE_URL` set, `npm run db:migrate` lists what is missing (changes nothing), then
+   `npm run db:migrate -- --apply --allow-remote` applies it (only as an approved deployment step).
 3. Stop the CleanTrack server (`npm run dev` / `npm start`) so no changes happen during the copy.
 4. Back up the SQLite file (copy `server/data/cleantrack.db*` to a safe place).
 5. Export (the SQLite file is opened read-only):
@@ -48,16 +64,12 @@
 7. Delete the export file. The SQLite database is unchanged and stays the live database until the server is
    switched.
 
-## Switching the server to PostgreSQL (separate step)
+## Switching the server to PostgreSQL
 
-The server's data layer is synchronous SQLite (`server/db.js`, `server/repository.js`, `server/service.js`). Using
-Supabase as the live database means:
+Done in S1 (code and local tests); nothing is connected yet. With the schema applied, setting `DATABASE_URL`
+(plus `CLEANTRACK_SECRET`) in the server environment makes `npm run dev` / `npm start` use PostgreSQL; removing it
+goes back to SQLite, whose file is not changed by PostgreSQL use.
 
-- an async PostgreSQL client (`pg`) configured from a server-only `DATABASE_URL`;
-- `loadState` / `saveState` and the per-action save in `service.perform` becoming async, each save in one
-  transaction (as today);
-- the migration runner applying `supabase/migrations` instead of `server/migrations`;
-- keeping SQLite for the automated tests (isolated temporary databases) or running them against a throwaway
-  PostgreSQL container, as in the rehearsal.
-
-Plan it as its own phase with a full test run, a copy as above, and a rollback path (the SQLite file stays as it was).
+- Tests: `npm test` (SQLite, as before) and `npm run test:pg` (a throwaway local PostgreSQL in Docker, removed
+  afterwards; refuses any non-local database).
+- One server instance only: live updates (`/api/events`) and the action queue are inside the server process.

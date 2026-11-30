@@ -18,7 +18,7 @@ let server, base, api, db
 before(async () => {
   delete process.env.SMTP_HOST
   db = openDatabase(':memory:')
-  api = createApi({ db, tickMs: 0 })
+  api = await createApi({ db, tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -45,7 +45,7 @@ const ok = async (p, what) => {
   assert.equal(r.status, 200, `${what}: ${r.json?.error}`)
   return r.json.data
 }
-const rows = (sql) => JSON.stringify(db.prepare(sql).all())
+const rows = (sql) => JSON.stringify(db.raw.prepare(sql).all())
 
 let adm, drv
 const DEPOT = [14.111111, 121.222222] // test values only (not a real place)
@@ -68,7 +68,7 @@ test('old routes are deleted the safe way; history stays exactly as it was', asy
   await ok(act(adm, 'truck/assignRoute', { id: 'TRK-01', routeId: null }), 'unassign truck')
   s = await ok(act(adm, 'route/delete', { id: 'RT-01' }), 'delete route')
   assert.equal(s.routes.length, 0)
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM routes').get().n + db.prepare('SELECT COUNT(*) n FROM route_stops').get().n + db.prepare('SELECT COUNT(*) n FROM route_schedules').get().n, 0)
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM routes').get().n + db.raw.prepare('SELECT COUNT(*) n FROM route_stops').get().n + db.raw.prepare('SELECT COUNT(*) n FROM route_schedules').get().n, 0)
   const historyAfter = ['SELECT * FROM collection_runs', 'SELECT * FROM collection_records', 'SELECT * FROM collection_feedback', 'SELECT * FROM reports', 'SELECT * FROM notifications', 'SELECT * FROM location_history', 'SELECT * FROM drivers', 'SELECT * FROM accounts'].map(rows)
   assert.deepEqual(historyAfter, historyBefore, 'runs, records, feedback, reports, notifications, GPS history, drivers and accounts unchanged')
   const run = s.runs[0]

@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApi } from './app.js'
+import { describeError } from './logSafe.js'
 
 // `npm start` runs in production mode unless NODE_ENV says otherwise:
 // CLEANTRACK_SECRET is then required and demo sign-in is off (server/security.js).
@@ -19,7 +20,16 @@ const app = express()
 // one proxy hop) so sign-in limits see each visitor's address, not the proxy's.
 if (process.env.CLEANTRACK_TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.CLEANTRACK_TRUST_PROXY) ? Number(process.env.CLEANTRACK_TRUST_PROXY) : process.env.CLEANTRACK_TRUST_PROXY)
 app.disable('x-powered-by')
-const api = createApi({ tickMs: Number(process.env.CLEANTRACK_TICK_MS) || 15_000 })
+// Opens the database (PostgreSQL when DATABASE_URL is set, else SQLite) and
+// checks the security settings; a problem stops startup with a clear message
+// (never with a secret value in it).
+let api
+try {
+  api = await createApi({ tickMs: Number(process.env.CLEANTRACK_TICK_MS) || 15_000 })
+} catch (err) {
+  console.error(`CleanTrack did not start: ${describeError(err, { stack: false })}`)
+  process.exit(1)
+}
 app.use('/api', api.router)
 if (existsSync(dist)) {
   app.use(express.static(dist))
@@ -28,4 +38,10 @@ if (existsSync(dist)) {
 } else {
   console.warn('dist/ not found: run "npm run build" first to serve the app.')
 }
-app.listen(port, () => console.log(`CleanTrack running on http://localhost:${port}`))
+const server = app.listen(port, () => console.log(`CleanTrack running on http://localhost:${port} (${api.db.dialect === 'postgres' ? 'PostgreSQL' : 'SQLite'} database)`))
+// Stop cleanly (finish queued work, close database connections).
+for (const signal of ['SIGINT', 'SIGTERM'])
+  process.once(signal, () => {
+    server.close()
+    api.close().finally(() => process.exit(0))
+  })

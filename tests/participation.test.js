@@ -97,7 +97,7 @@ before(async () => {
   delete process.env.SMTP_HOST
   dir = mkdtempSync(join(tmpdir(), 'cleantrack-'))
   dbPath = join(dir, 'test.db')
-  api = createApi({ db: openDatabase(dbPath), tickMs: 0 })
+  api = await createApi({ db: openDatabase(dbPath), tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -165,7 +165,7 @@ test('API: resident feedback is validated, de-duplicated, private, and reaches t
   assert.equal((await call('/state', { token: drv })).json.data.collectionFeedback.length, 0)
 
   // Stored in its own table, one row per resident per day.
-  const rows = api.db.prepare('SELECT * FROM collection_feedback').all()
+  const rows = api.db.raw.prepare('SELECT * FROM collection_feedback').all()
   assert.equal(rows.length, 1)
   assert.deepEqual([rows[0].will_dispose, rows[0].truck_passed, rows[0].disposed, rows[0].reason], [1, 1, 0, 'truck-did-not-stop'])
 
@@ -173,7 +173,7 @@ test('API: resident feedback is validated, de-duplicated, private, and reaches t
   const changed = await send(res, 'feedback/submit', { willDispose: false, truckPassed: true, disposed: true })
   const f = changed.json.data.collectionFeedback[0]
   assert.deepEqual([f.willDispose, f.truckPassed, f.disposed, f.reason], [false, null, null, null])
-  assert.equal(api.db.prepare('SELECT count(*) n FROM collection_feedback').get().n, 1)
+  assert.equal(api.db.raw.prepare('SELECT count(*) n FROM collection_feedback').get().n, 1)
 })
 
 test('API: driver queue workflow, problem report, End My Shift; all saved', async () => {
@@ -197,7 +197,7 @@ test('API: driver queue workflow, problem report, End My Shift; all saved', asyn
   }
   // Repeated tap: still one record per stop.
   await send(drv, 'collection/mark', { stopId: stops[0].id, status: 'collected' })
-  assert.equal(api.db.prepare('SELECT count(*) n FROM collection_records').get().n, stops.length)
+  assert.equal(api.db.raw.prepare('SELECT count(*) n FROM collection_records').get().n, stops.length)
 
   assert.equal((await send(drv, 'run/end', {})).status, 200)
   const run = (await call('/state', { token: adm })).json.data.runs[0]
@@ -210,8 +210,8 @@ test('API: driver queue workflow, problem report, End My Shift; all saved', asyn
   assert.equal(totals.percent, 100)
 })
 
-test('API: data survives a server restart (read back from the database file)', () => {
-  const reopened = loadState(openDatabase(dbPath))
+test('API: data survives a server restart (read back from the database file)', async () => {
+  const reopened = await loadState(openDatabase(dbPath))
   assert.equal(reopened.collectionFeedback.length, 1)
   assert.equal(reopened.collectionFeedback[0].willDispose, false)
   assert.equal(reopened.driverIssues.length, 1)
@@ -242,7 +242,7 @@ test('API: crew members are managed by the admin only and saved', async () => {
   const c = upd.json.data.crew[0]
   assert.deepEqual([c.role, c.status, c.truckId], ['Crew Leader', 'inactive', null])
   assert.equal(JSON.stringify(upd.json.data.drivers), driversBefore, 'driver records untouched')
-  assert.equal(api.db.prepare('SELECT role FROM crew_members WHERE id = ?').get(ben.id).role, 'Crew Leader')
+  assert.equal(api.db.raw.prepare('SELECT role FROM crew_members WHERE id = ?').get(ben.id).role, 'Crew Leader')
   assert.equal((await call('/state', { token: drv })).json.data.crew.length, 0, 'crew list is admin-only')
   assert.equal((await send(adm, 'crew/delete', { id: ben.id })).json.data.crew.length, 0)
 })
@@ -252,10 +252,10 @@ test('Pick Up Check notification: once per pickup day; answering marks it read',
   const res = await login('resident', 'maria.santos@email.com', 'resident123')
   // Window starting at 12:00 AM: the check is due all day (asked ~1 hour before start).
   await send(adm, 'route/updateSchedule', { id: 'SCH-DEMO', patch: { startTime: '12:00 AM', endTime: '11:00 PM' } })
-  api.service.tick()
-  api.service.tick()
+  await api.service.tick()
+  await api.service.tick()
   const key = `pickup-check-${todayISO()}-RT-01` // one check per route per day
-  assert.equal(api.db.prepare('SELECT count(*) n FROM notifications WHERE key = ?').get(key).n, 1)
+  assert.equal(api.db.raw.prepare('SELECT count(*) n FROM notifications WHERE key = ?').get(key).n, 1)
   // Maria already answered today (earlier test), so the server marks it read after her next answer.
   await send(res, 'feedback/submit', { willDispose: true })
   const note = (await call('/state', { token: res })).json.data.notifications.find((n) => n.key === key)
@@ -278,7 +278,7 @@ test('API: report photo is stored privately and shown to the admin (the attachme
   assert.equal(sent.status, 200)
   const report = sent.json.data.reports[0]
   assert.match(report.photo, /^upl:[a-f0-9]{32}$/, 'record keeps a reference, not the image')
-  const row = api.db.prepare('SELECT photo FROM reports WHERE id = ?').get(report.id)
+  const row = api.db.raw.prepare('SELECT photo FROM reports WHERE id = ?').get(report.id)
   assert.equal(row.photo, report.photo, 'reference saved with the report')
   // Admin (any admin session) sees it in the report details.
   const adminReport = (await call('/state', { token: adm })).json.data.reports.find((r) => r.id === report.id)
@@ -342,13 +342,13 @@ test('API: profile pictures belong to the right person; replaced pictures are re
   assert.equal((await call('/state', { token: res })).json.data.crew.length, 0)
 })
 
-test('schedule: Monday, Wednesday and Friday only, whatever the saved rows say', () => {
+test('schedule: Monday, Wednesday and Friday only, whatever the saved rows say', async () => {
   const db = openDatabase(':memory:')
   // An older database row that still makes Tuesday a collection day.
-  createApi({ db, tickMs: 0 }).close()
-  db.prepare("UPDATE schedules SET waste_type = 'Recyclables (Plastics, Cartons, Metals)', time_window = '06:00 AM - 10:00 AM' WHERE day = 'Tuesday'").run()
-  db.prepare("UPDATE schedules SET time_window = '07:00 AM - 09:00 AM' WHERE day = 'Monday'").run()
-  const s = loadState(db)
+  await (await createApi({ db, tickMs: 0 })).close()
+  db.raw.prepare("UPDATE schedules SET waste_type = 'Recyclables (Plastics, Cartons, Metals)', time_window = '06:00 AM - 10:00 AM' WHERE day = 'Tuesday'").run()
+  db.raw.prepare("UPDATE schedules SET time_window = '07:00 AM - 09:00 AM' WHERE day = 'Monday'").run()
+  const s = await loadState(db)
   const days = s.weeklySchedule.filter((d) => d.wasteType !== 'No collection').map((d) => d.day)
   assert.deepEqual(days, ['Monday', 'Wednesday', 'Friday'])
   assert.equal(s.weeklySchedule.find((d) => d.day === 'Monday').window, '07:00 AM - 09:00 AM', 'saved times kept')
@@ -363,7 +363,7 @@ test('API: a stop recorded by the office on a non-collection day is a special ru
     assert.equal(r.status, 200)
     const run = r.json.data.runs.find((x) => x.date === '2026-10-31')
     assert.equal(run.special, true)
-    assert.equal(api.db.prepare('SELECT special FROM collection_runs WHERE id = ?').get(run.id).special, 1)
+    assert.equal(api.db.raw.prepare('SELECT special FROM collection_runs WHERE id = ?').get(run.id).special, 1)
   } finally {
     mock.timers.setTime(WEDNESDAY.getTime())
   }
@@ -388,7 +388,7 @@ test('API: suspensions cancel the pickup everywhere and are saved', async () => 
   assert.ok(state.notifications.some((n) => n.key === `exception-${today}`), 'residents notified')
   assert.equal((await send(res, 'feedback/submit', { willDispose: true })).status, 409, 'no Pick Up Check on a suspended day')
   assert.equal((await send(drv, 'run/start', {})).status, 409, 'no regular route on a suspended day')
-  assert.equal(api.db.prepare('SELECT reason FROM schedule_exceptions WHERE date = ?').get(today).reason, 'Truck under repair')
+  assert.equal(api.db.raw.prepare('SELECT reason FROM schedule_exceptions WHERE date = ?').get(today).reason, 'Truck under repair')
 
   assert.equal((await send(adm, 'schedule/removeException', { date: today })).json.data.scheduleExceptions.length, 0)
   assert.equal((await send(res, 'feedback/submit', { willDispose: true })).status, 200, 'pickup day again')

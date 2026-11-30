@@ -9,6 +9,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
+import { pickupCancelledBy } from '../../src/resident/data/phHolidays.js'
 
 // The full workflow drives a real route, which only runs on collection days.
 // CleanTrack uses Philippine time (Asia/Manila), whatever this machine's zone is.
@@ -20,6 +21,19 @@ if (!['Monday', 'Wednesday', 'Friday'].includes(manilaWeekday())) {
   console.log('The unit/API tests (npm test) run on any day.')
   process.exit(1)
 }
+// Official Philippine holidays cancel the pickup (the app's own calendar,
+// src/resident/data/phHolidays.js; the test database has no suspensions). On
+// such a day the checks that need today's pickup (the resident's Pick Up
+// Check and what depends on its answers) are SKIPPED with this reason and
+// counted as skipped, never as passed; the holiday behaviour itself is
+// checked instead, and everything else runs as usual. The server and browser
+// use the real clock (the dev server has no clock injection), so the date
+// cannot be faked here; the date-pinned holiday/pickup tests are in
+// tests/holidays.test.js and tests/timezone.test.js (npm test).
+const TODAY_CANCELLED = pickupCancelledBy(manilaToday(), [])
+const PICKUP_DAY = !TODAY_CANCELLED
+const NO_PICKUP = TODAY_CANCELLED ? `${manilaToday()} is an official holiday (${TODAY_CANCELLED.reason}): no pickup today` : ''
+if (!PICKUP_DAY) console.log(`Note: ${NO_PICKUP}. Pickup-day checks will be skipped; holiday behaviour is checked instead.`)
 const tmp = mkdtempSync(join(tmpdir(), 'cleantrack-e2e-'))
 process.env.DB_PATH = join(tmp, 'test.db')
 // Development server with a throwaway database: allow the demo sign-in buttons
@@ -38,6 +52,8 @@ const B = vite.resolvedUrls.local[0].replace(/\/$/, '')
 const res = []
 const errors = []
 const check = (n, ok, x = '') => res.push(`${ok ? 'PASS' : 'FAIL'}  ${n}${x ? '  (' + x + ')' : ''}`)
+// A check that cannot run today (e.g. needs a pickup day): counted as skipped, not passed.
+const skip = (n, why) => res.push(`SKIP  ${n}  (skipped: ${why})`)
 const seen = (loc, t = 8000) => loc.first().waitFor({ timeout: t }).then(() => true).catch(() => false)
 const gone = (loc, t = 8000) => loc.first().waitFor({ state: 'detached', timeout: t }).then(() => true).catch(() => false)
 const step = async (name, fn) => {
@@ -251,33 +267,41 @@ try {
     await r.fill('#res-password', 'resident123')
     await r.getByRole('button', { name: /Sign In as Resident/ }).click()
     check('7a Resident signs in with mobile number', await r.waitForURL(/\/resident$/).then(() => true).catch(() => false))
-    check("7b Home shows today's pickup (no waste type)", await seen(r.getByRole('heading', { name: 'Garbage pickup today' })))
-    check('7c Pickup-day reminder (server, in-app)', await seen(r.getByText(/Garbage pickup today, /), 10000))
-    const fb = r.locator('.res-feedback')
-    check('7d Asks "Are you planning to dispose of your garbage today?"', await seen(fb.getByText('Are you planning to dispose of your garbage today?')))
-    if (manilaHour() >= 6) {
-      await r.goto(`${B}/resident/notifications`)
-      const note = r.locator('article', { hasText: 'Today’s Pick Up Check!' })
-      check("7d2 Today's Pick Up Check message with YES / NO", (await seen(note)) && (await seen(note.getByRole('button', { name: 'YES' }))))
-      await note.getByRole('button', { name: 'YES' }).click()
-      await r.waitForURL(/\/resident#pickup-check/)
+    if (PICKUP_DAY) {
+      check("7b Home shows today's pickup (no waste type)", await seen(r.getByRole('heading', { name: 'Garbage pickup today' })))
+      check('7c Pickup-day reminder (server, in-app)', await seen(r.getByText(/Garbage pickup today, /), 10000))
+      const fb = r.locator('.res-feedback')
+      check('7d Asks "Are you planning to dispose of your garbage today?"', await seen(fb.getByText('Are you planning to dispose of your garbage today?')))
+      if (manilaHour() >= 6) {
+        await r.goto(`${B}/resident/notifications`)
+        const note = r.locator('article', { hasText: 'Today’s Pick Up Check!' })
+        check("7d2 Today's Pick Up Check message with YES / NO", (await seen(note)) && (await seen(note.getByRole('button', { name: 'YES' }))))
+        await note.getByRole('button', { name: 'YES' }).click()
+        await r.waitForURL(/\/resident#pickup-check/)
+      } else {
+        skip("7d2 Today's Pick Up Check message with YES / NO", 'before 6 AM Manila time the check is not due yet')
+        await fb.getByRole('button', { name: 'YES' }).click()
+      }
+      check('7e Then asks if the truck passed', await seen(fb.getByText('Did the garbage truck pass your location?')))
+      await fb.getByRole('button', { name: 'NO' }).click()
+      check('7f Then asks why (reason form)', await seen(fb.getByText('Why were you unable to dispose of your garbage?')))
+      await fb.getByText('The truck did not pass by').click()
+      await fb.locator('#fb-text').fill('No truck on our street this morning.')
+      await fb.getByRole('button', { name: /Send to the Barangay/ }).click()
+      check('7g Check closes itself after the last answer is saved (back to Home)', (await seen(r.locator('.res-feedback.is-closed'))) && !r.url().includes('#pickup-check') && (await seen(r.getByText(/^Saved!/))))
+      await r.reload()
+      await r.locator('.res-feedback').waitFor()
+      check('7g2 Still closed after refresh (no new prompt)', (await r.locator('.res-feedback.is-closed').count()) === 1 && (await r.getByText('Are you planning to dispose of your garbage today?').count()) === 0)
+      await fb.screenshot({ path: join(OUT, 'resident-feedback.png') })
+      const fbRec = (await serverState()).collectionFeedback[0]
+      check('7h Saved on server, answers kept separately', fbRec?.willDispose === true && fbRec.truckPassed === false && fbRec.disposed === false && fbRec.reason === 'truck-did-not-pass' && Boolean(fbRec.reportId))
     } else {
-      check('7d2 (skipped: before 6 AM the check is not due yet)', true)
-      await fb.getByRole('button', { name: 'YES' }).click()
+      // Official holiday: the app must show no pickup and no Pick Up Check.
+      check('7b-h Home: no pickup today on an official holiday (holiday name shown)', (await seen(r.getByText(`No pickup today: ${TODAY_CANCELLED.reason}.`))) && (await r.getByRole('heading', { name: 'Garbage pickup today' }).count()) === 0)
+      check('7c-h No pickup reminder and no Pick Up Check on the holiday', (await r.locator('.res-feedback').count()) === 0 && !(await serverState()).notifications.some((n) => n.kind === 'schedule' && n.key?.startsWith(`schedule-${manilaToday()}`)))
+      for (const name of ["7b Home shows today's pickup (no waste type)", '7c Pickup-day reminder (server, in-app)', '7d Asks "Are you planning to dispose of your garbage today?"', "7d2 Today's Pick Up Check message with YES / NO", '7e Then asks if the truck passed', '7f Then asks why (reason form)', '7g Check closes itself after the last answer is saved (back to Home)', '7g2 Still closed after refresh (no new prompt)', '7h Saved on server, answers kept separately'])
+        skip(name, NO_PICKUP)
     }
-    check('7e Then asks if the truck passed', await seen(fb.getByText('Did the garbage truck pass your location?')))
-    await fb.getByRole('button', { name: 'NO' }).click()
-    check('7f Then asks why (reason form)', await seen(fb.getByText('Why were you unable to dispose of your garbage?')))
-    await fb.getByText('The truck did not pass by').click()
-    await fb.locator('#fb-text').fill('No truck on our street this morning.')
-    await fb.getByRole('button', { name: /Send to the Barangay/ }).click()
-    check('7g Check closes itself after the last answer is saved (back to Home)', (await seen(r.locator('.res-feedback.is-closed'))) && !r.url().includes('#pickup-check') && (await seen(r.getByText(/^Saved!/))))
-    await r.reload()
-    await r.locator('.res-feedback').waitFor()
-    check('7g2 Still closed after refresh (no new prompt)', (await r.locator('.res-feedback.is-closed').count()) === 1 && (await r.getByText('Are you planning to dispose of your garbage today?').count()) === 0)
-    await fb.screenshot({ path: join(OUT, 'resident-feedback.png') })
-    const fbRec = (await serverState()).collectionFeedback[0]
-    check('7h Saved on server, answers kept separately', fbRec?.willDispose === true && fbRec.truckPassed === false && fbRec.disposed === false && fbRec.reason === 'truck-did-not-pass' && Boolean(fbRec.reportId))
     await r.goto(`${B}/resident/reports/new`)
     await r.locator('input[type=file]').setInputFiles(PICTURE)
     check('8-0 Photo preview before sending', await seen(r.getByText('Photo attached')))
@@ -357,9 +381,11 @@ try {
     await nav('Reports & Analytics')
     check('10b Analytics row from saved run', await seen(a.locator('tbody tr', { hasText: s.runs[0].id }).getByText('Completed')))
     const fa = a.locator('.feedback-analytics')
-    check('10b2 Participation: resident answer counted, labelled resident-reported', /^1\s*of/.test(await fa.locator('.stat-card', { hasText: 'Residents Who Answered' }).locator('.stat-card__value').innerText()) && (await seen(fa.getByText('Resident-reported'))))
+    if (PICKUP_DAY) check('10b2 Participation: resident answer counted, labelled resident-reported', /^1\s*of/.test(await fa.locator('.stat-card', { hasText: 'Residents Who Answered' }).locator('.stat-card__value').innerText()) && (await seen(fa.getByText('Resident-reported'))))
+    else skip('10b2 Participation: resident answer counted, labelled resident-reported', `${NO_PICKUP}, so no resident answer exists`)
     check('10b3 Driver-confirmed stops shown separately (9 of 9)', await seen(fa.locator('.stat-card', { hasText: 'Stops Collected' }).getByText(/9\s*of 9 stops/)))
-    check('10b4 Feedback needing attention lists the reason', await seen(fa.getByText('No truck on our street this morning.')))
+    if (PICKUP_DAY) check('10b4 Feedback needing attention lists the reason', await seen(fa.getByText('No truck on our street this morning.')))
+    else skip('10b4 Feedback needing attention lists the reason', `${NO_PICKUP}, so no resident answer exists`)
     await fa.screenshot({ path: join(OUT, 'admin-participation.png') })
     await a.reload()
     await a.locator('.admin-page h1').waitFor()
@@ -539,7 +565,11 @@ try {
     if (next.getMonth() !== Number(manilaToday().slice(5, 7)) - 1) await r.getByRole('button', { name: 'Next month' }).click()
     const cell = r.locator('.res-cal__day', { has: r.locator(`text="${next.getDate()}"`) }).first()
     check('H2 Calendar: exclamation icon on the suspended day (not the truck)', (await cell.getAttribute('class')).includes('is-holiday'))
-    check('H3 Calendar: X today for "could not dispose" (Maria)', (await r.goto(`${B}/resident/schedule`)) && (await seen(r.locator('.res-cal__day.is-today.is-missed'))))
+    if (PICKUP_DAY) check('H3 Calendar: X today for "could not dispose" (Maria)', (await r.goto(`${B}/resident/schedule`)) && (await seen(r.locator('.res-cal__day.is-today.is-missed'))))
+    else {
+      skip('H3 Calendar: X today for "could not dispose" (Maria)', `${NO_PICKUP}, so no resident answer exists`)
+      check('H3-h Calendar: today shown as a holiday', (await r.goto(`${B}/resident/schedule`)) && (await seen(r.locator('.res-cal__day.is-today.is-holiday'))))
+    }
     const legend = await r.locator('.res-cal__legend').innerText()
     check('H4 Legend explains all five icons', ['Pickup day', 'disposed', 'skipped', 'Not completed', 'Holiday'].every((t) => legend.includes(t)))
     await r.locator('.res-cal').screenshot({ path: join(OUT, 'resident-calendar.png') })
@@ -574,42 +604,47 @@ try {
     check('S3 Resident picture saved and shown', /^upl:/.test(pedroPhoto ?? '') && (await loaded(n.locator('.ct-avatar-picker img'))) && (await serverState()).residents.find((x) => x.name !== 'Pedro Santos' && x.photo === pedroPhoto) === undefined)
     await n.goto(`${B}/resident`)
     check('S4 Picture on Resident Home', await loaded(n.locator('.m-card').first().locator('img')))
-    // A new resident: NO -> friendly joke; change -> YES, YES, YES -> confetti once.
-    const fb = n.locator('.res-feedback')
-    await fb.getByRole('button', { name: 'NO' }).click()
-    check('R1 "Not today": friendly reply, check closes (no confetti)', (await seen(fb.locator('.res-reply.is-fun'))) && (await n.locator('.res-feedback.is-closed').count()) === 1 && (await n.locator('.ct-celebrate').count()) === 0)
-    await n.goto(`${B}/resident/schedule`)
-    check('R1b Calendar: skip icon today', await seen(n.locator('.res-cal__day.is-today.is-skipped')))
-    await n.goto(`${B}/resident`)
-    await fb.getByRole('button', { name: /View/ }).click()
-    await fb.getByRole('button', { name: /Change my answers/ }).click()
-    await fb.getByRole('button', { name: 'YES' }).click()
-    await fb.getByText('Did the garbage truck pass your location?').waitFor()
-    await fb.getByRole('button', { name: 'YES' }).click()
-    await fb.getByText('Were you able to dispose of your garbage?').waitFor()
-    check('R2 No celebration for intending / truck passing', (await n.locator('.ct-celebrate').count()) === 0)
-    const yes = fb.getByRole('button', { name: 'YES' })
-    // A failed save keeps the check open with an error, and saves nothing.
-    await n.route('**/api/actions', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server unavailable (test)' }) }), { times: 1 })
-    await yes.click()
-    check('R2b Failed save: error shown, check stays open', (await seen(fb.getByRole('alert'))) && (await seen(fb.getByText('Were you able to dispose of your garbage?'))) && (await serverState()).collectionFeedback.find((f) => f.residentName === 'Pedro Santos')?.disposed === null)
-    await n.unroute('**/api/actions')
-    await yes.click()
-    await yes.click({ timeout: 300 }).catch(() => {}) // double tap
-    check('R3 Disposed: confetti + cheerful message', (await seen(n.locator('.ct-celebrate'))) && (await seen(fb.locator('.res-reply.is-win'))))
-    await n.screenshot({ path: join(OUT, 'resident-celebration.png') })
-    const pedro = (await serverState()).collectionFeedback.filter((f) => f.residentName === 'Pedro Santos')
-    check('R4 One saved record, answers separate', pedro.length === 1 && pedro[0].willDispose && pedro[0].truckPassed && pedro[0].disposed === true)
-    await n.reload()
-    await n.locator('.res-feedback').waitFor()
-    await n.waitForTimeout(500)
-    check('R5b Completed check stays closed after reload', (await n.locator('.res-feedback.is-closed').count()) === 1)
-    await n.goto(`${B}/resident/schedule`)
-    await n.locator('.res-cal').waitFor()
-    check('R6 Calendar: check icon today; no X on future days', (await seen(n.locator('.res-cal__day.is-today.is-done'))) && (await n.evaluate((today) => [...document.querySelectorAll('.res-cal__day.is-missed')].every((b) => !b.getAttribute('aria-label').includes('(today)') && b.compareDocumentPosition(document.querySelector('.res-cal__day.is-today')) & Node.DOCUMENT_POSITION_FOLLOWING), null)))
-    await n.goto(`${B}/resident`)
-    await n.locator('.res-feedback').waitFor()
-    check('R5 Reload: no confetti replay, no duplicate', (await n.locator('.ct-celebrate').count()) === 0 && (await serverState()).collectionFeedback.filter((f) => f.residentName === 'Pedro Santos').length === 1)
+    if (PICKUP_DAY) {
+      // A new resident: NO -> friendly joke; change -> YES, YES, YES -> confetti once.
+      const fb = n.locator('.res-feedback')
+      await fb.getByRole('button', { name: 'NO' }).click()
+      check('R1 "Not today": friendly reply, check closes (no confetti)', (await seen(fb.locator('.res-reply.is-fun'))) && (await n.locator('.res-feedback.is-closed').count()) === 1 && (await n.locator('.ct-celebrate').count()) === 0)
+      await n.goto(`${B}/resident/schedule`)
+      check('R1b Calendar: skip icon today', await seen(n.locator('.res-cal__day.is-today.is-skipped')))
+      await n.goto(`${B}/resident`)
+      await fb.getByRole('button', { name: /View/ }).click()
+      await fb.getByRole('button', { name: /Change my answers/ }).click()
+      await fb.getByRole('button', { name: 'YES' }).click()
+      await fb.getByText('Did the garbage truck pass your location?').waitFor()
+      await fb.getByRole('button', { name: 'YES' }).click()
+      await fb.getByText('Were you able to dispose of your garbage?').waitFor()
+      check('R2 No celebration for intending / truck passing', (await n.locator('.ct-celebrate').count()) === 0)
+      const yes = fb.getByRole('button', { name: 'YES' })
+      // A failed save keeps the check open with an error, and saves nothing.
+      await n.route('**/api/actions', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server unavailable (test)' }) }), { times: 1 })
+      await yes.click()
+      check('R2b Failed save: error shown, check stays open', (await seen(fb.getByRole('alert'))) && (await seen(fb.getByText('Were you able to dispose of your garbage?'))) && (await serverState()).collectionFeedback.find((f) => f.residentName === 'Pedro Santos')?.disposed === null)
+      await n.unroute('**/api/actions')
+      await yes.click()
+      await yes.click({ timeout: 300 }).catch(() => {}) // double tap
+      check('R3 Disposed: confetti + cheerful message', (await seen(n.locator('.ct-celebrate'))) && (await seen(fb.locator('.res-reply.is-win'))))
+      await n.screenshot({ path: join(OUT, 'resident-celebration.png') })
+      const pedro = (await serverState()).collectionFeedback.filter((f) => f.residentName === 'Pedro Santos')
+      check('R4 One saved record, answers separate', pedro.length === 1 && pedro[0].willDispose && pedro[0].truckPassed && pedro[0].disposed === true)
+      await n.reload()
+      await n.locator('.res-feedback').waitFor()
+      await n.waitForTimeout(500)
+      check('R5b Completed check stays closed after reload', (await n.locator('.res-feedback.is-closed').count()) === 1)
+      await n.goto(`${B}/resident/schedule`)
+      await n.locator('.res-cal').waitFor()
+      check('R6 Calendar: check icon today; no X on future days', (await seen(n.locator('.res-cal__day.is-today.is-done'))) && (await n.evaluate((today) => [...document.querySelectorAll('.res-cal__day.is-missed')].every((b) => !b.getAttribute('aria-label').includes('(today)') && b.compareDocumentPosition(document.querySelector('.res-cal__day.is-today')) & Node.DOCUMENT_POSITION_FOLLOWING), null)))
+      await n.goto(`${B}/resident`)
+      await n.locator('.res-feedback').waitFor()
+      check('R5 Reload: no confetti replay, no duplicate', (await n.locator('.ct-celebrate').count()) === 0 && (await serverState()).collectionFeedback.filter((f) => f.residentName === 'Pedro Santos').length === 1)
+    } else {
+      for (const name of ['R1 "Not today": friendly reply, check closes (no confetti)', 'R1b Calendar: skip icon today', 'R2 No celebration for intending / truck passing', 'R2b Failed save: error shown, check stays open', 'R3 Disposed: confetti + cheerful message', 'R4 One saved record, answers separate', 'R5b Completed check stays closed after reload', 'R6 Calendar: check icon today; no X on future days', 'R5 Reload: no confetti replay, no duplicate'])
+        skip(name, NO_PICKUP)
+    }
     await n.close()
   })
 
@@ -964,6 +999,8 @@ try {
 const real = errors.filter((e) => !/tile\.openstreetmap|net::ERR|Failed to load resource/.test(e))
 console.log(res.join('\n'))
 const passed = res.filter((x) => x.startsWith('PASS')).length
-console.log(`\n${passed}/${res.length} passed`)
+const failed = res.filter((x) => x.startsWith('FAIL')).length
+const skipped = res.filter((x) => x.startsWith('SKIP')).length
+console.log(`\n${passed} passed, ${failed} failed, ${skipped} skipped (${res.length} checks)${skipped ? '. Skipped checks did NOT run' : ''}`)
 console.log('Browser console errors:', real.length ? real : 'none')
-process.exit(passed === res.length && real.length === 0 ? 0 : 1)
+process.exit(failed === 0 && real.length === 0 ? 0 : 1)

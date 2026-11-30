@@ -19,7 +19,7 @@ const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCA
 let server, base, api, adm
 
 before(async () => {
-  api = createApi({ db: openDatabase(':memory:'), tickMs: 0 })
+  api = await createApi({ db: openDatabase(':memory:'), tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))
@@ -40,12 +40,12 @@ async function call(path, { token, body } = {}) {
   return { status: res.status, json: await res.json().catch(() => null) }
 }
 const send = (type, payload, token = adm) => call('/actions', { token, body: { type, payload } })
-const saved = () => loadState(api.db) // what is in the database
-const crewNamed = (name) => saved().crew.find((c) => c.name === name)
+const saved = () => loadState(api.db) // what is in the database (a promise)
+const crewNamed = async (name) => (await saved()).crew.find((c) => c.name === name)
 const addCrew = (name, shift, extra = {}) => send('crew/add', { name, role: 'Garbage Collector', shift, ...extra })
 
-test('seed: one active driver per shift; both driver places are taken', () => {
-  const cap = capacityOf(saved())
+test('seed: one active driver per shift; both driver places are taken', async () => {
+  const cap = capacityOf((await saved()))
   assert.deepEqual([cap.shifts.morning.driver, cap.shifts.afternoon.driver, cap.drivers, cap.crew, cap.overall], [1, 1, 2, 0, 2])
 })
 
@@ -61,9 +61,9 @@ test('only one active Morning and one active Afternoon driver', async () => {
   // Inactive people take no place, so they can still be saved.
   const ok = await send('driver/add', { ...juan, shift: 'morning', active: false })
   assert.equal(ok.status, 200)
-  const j = saved().drivers.find((d) => d.name === 'Juan Dela Cruz')
+  const j = (await saved()).drivers.find((d) => d.name === 'Juan Dela Cruz')
   assert.deepEqual([j.shift, j.truckId, j.active], ['morning', 'TRK-01', false])
-  assert.equal(capacityOf(saved()).drivers, 2)
+  assert.equal(capacityOf((await saved())).drivers, 2)
   // ...but cannot become active while the shift has its driver.
   assert.equal((await send('driver/update', { id: j.id, patch: { active: true } })).status, 409)
   // Moving into the occupied Afternoon place is refused too.
@@ -79,20 +79,20 @@ test('only three active crew per shift; 8 people in all', async () => {
   const r = await addCrew('Dan Afternoon', 'afternoon')
   assert.equal(r.status, 409)
   assert.match(r.json.error, /Afternoon Shift Crew: 3\/3/)
-  const cap = capacityOf(saved())
+  const cap = capacityOf((await saved()))
   assert.deepEqual([cap.drivers, cap.crew, cap.shiftTotal('morning'), cap.shiftTotal('afternoon'), cap.overall], [2, 6, 4, 4, 8])
-  assert.equal(saved().crew.length, 6, 'refused people were not saved')
+  assert.equal((await saved()).crew.length, 6, 'refused people were not saved')
 })
 
 test('repeated and simultaneous submissions cannot pass the limit', async () => {
   // Free one morning place.
-  const ana = crewNamed('Ana Morning')
+  const ana = (await crewNamed('Ana Morning'))
   assert.equal((await send('crew/update', { id: ana.id, patch: { ...ana, status: 'inactive' } })).status, 200)
-  assert.equal(capacityOf(saved()).shifts.morning.crew, 2)
+  assert.equal(capacityOf((await saved())).shifts.morning.crew, 2)
   // Five different people sent at the same moment: only one gets the place.
   const results = await Promise.all(['Eli', 'Fe', 'Gil', 'Hana', 'Ivy'].map((n) => addCrew(`${n} Rush`, 'morning')))
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 409, 409, 409, 409])
-  assert.equal(capacityOf(saved()).shifts.morning.crew, 3)
+  assert.equal(capacityOf((await saved())).shifts.morning.crew, 3)
   // The same form sent again: the same person is not listed twice.
   const again = await addCrew('Ben Morning', 'morning', { status: 'inactive' })
   assert.equal(again.status, 409)
@@ -100,54 +100,54 @@ test('repeated and simultaneous submissions cannot pass the limit', async () => 
 })
 
 test('personal details can be edited while the shift is full', async () => {
-  const ben = crewNamed('Ben Morning')
-  assert.equal(capacityOf(saved()).shifts.morning.crew, 3, 'morning crew is full')
+  const ben = (await crewNamed('Ben Morning'))
+  assert.equal(capacityOf((await saved())).shifts.morning.crew, 3, 'morning crew is full')
   const r = await send('crew/update', { id: ben.id, patch: { ...ben, name: 'Benjamin Morning', phone: '0917 555 0100', photo: PNG } })
   assert.equal(r.status, 200)
-  const now = crewNamed('Benjamin Morning')
+  const now = (await crewNamed('Benjamin Morning'))
   assert.deepEqual([now.phone, now.shift, now.status], ['+63 917 555 0100', 'morning', 'active'])
   assert.match(now.photo, /^upl:/)
   // Drivers too, when both driver places are full.
-  const carlos = saved().drivers.find((d) => d.id === 'DRV-01')
+  const carlos = (await saved()).drivers.find((d) => d.id === 'DRV-01')
   const d = await send('driver/update', { id: 'DRV-01', patch: { name: carlos.name, phone: '0917 555 0142', license: carlos.license, shift: 'morning', active: true, email: carlos.email ?? '' } })
   assert.equal(d.status, 200)
 })
 
 test('reassigning a collector respects the limits and updates the counts', async () => {
-  const cris = crewNamed('Cris Afternoon')
+  const cris = (await crewNamed('Cris Afternoon'))
   // Morning is full: an afternoon crew member cannot move there.
   assert.equal((await send('crew/update', { id: cris.id, patch: { ...cris, shift: 'morning' } })).status, 409)
   // Free a morning place, then the move works.
-  const rush = saved().crew.find((c) => c.name.endsWith('Rush'))
+  const rush = (await saved()).crew.find((c) => c.name.endsWith('Rush'))
   await send('crew/update', { id: rush.id, patch: { ...rush, status: 'inactive' } })
   assert.equal((await send('crew/update', { id: cris.id, patch: { ...cris, shift: 'morning' } })).status, 200)
-  const cap = capacityOf(saved())
+  const cap = capacityOf((await saved()))
   assert.deepEqual([cap.shifts.morning.crew, cap.shifts.afternoon.crew, cap.crew], [3, 2, 5])
   // Reactivating someone whose shift is now full is refused.
-  const ana = crewNamed('Ana Morning')
+  const ana = (await crewNamed('Ana Morning'))
   const back = await send('crew/update', { id: ana.id, patch: { ...ana, status: 'active' } })
   assert.equal(back.status, 409)
   // An inactive person may move to a shift with room and become active there.
   assert.equal((await send('crew/update', { id: ana.id, patch: { ...ana, shift: 'afternoon', status: 'active' } })).status, 200)
-  assert.deepEqual([capacityOf(saved()).shifts.afternoon.crew, capacityOf(saved()).overall], [3, 8])
+  assert.deepEqual([capacityOf((await saved())).shifts.afternoon.crew, capacityOf((await saved())).overall], [3, 8])
 })
 
 test('inactive drivers free their place; the driver on duty must hold a place', async () => {
   // DRV-02 (Afternoon) becomes inactive -> the afternoon driver place opens.
   assert.equal((await send('driver/update', { id: 'DRV-02', patch: { active: false } })).status, 200)
-  assert.ok(hasRoom(saved(), 'driver', 'afternoon'))
+  assert.ok(hasRoom((await saved()), 'driver', 'afternoon'))
   assert.equal((await send('truck/assignDriver', { driverId: 'DRV-02' })).status, 409, 'inactive driver cannot drive')
-  const juan = saved().drivers.find((d) => d.name === 'Juan Dela Cruz')
+  const juan = (await saved()).drivers.find((d) => d.name === 'Juan Dela Cruz')
   assert.equal((await send('driver/update', { id: juan.id, patch: { shift: 'afternoon', active: true } })).status, 200)
   assert.equal((await send('truck/assignDriver', { driverId: juan.id })).status, 200)
   // Making the driver on duty inactive also takes them off duty.
   assert.equal((await send('driver/update', { id: juan.id, patch: { active: false } })).status, 200)
-  assert.equal(saved().truck.driverId, null)
+  assert.equal((await saved()).truck.driverId, null)
   assert.equal((await send('truck/assignDriver', { driverId: 'DRV-01' })).status, 200)
 })
 
 test('database refuses over-limit rows even without the server rules', () => {
-  const db = api.db
+  const db = api.db.raw
   const insertCrew = db.prepare("INSERT INTO crew_members (id, name, role, truck_id, status, created_at, shift) VALUES (?, ?, 'Garbage Collector', 'TRK-01', 'active', '2026-10-28', ?)")
   const full = (shift) => db.prepare("SELECT count(*) n FROM crew_members WHERE truck_id = 'TRK-01' AND status = 'active' AND shift = ?").get(shift).n
   assert.equal(full('morning'), 3)
@@ -180,7 +180,7 @@ test('migration keeps existing collectors and pictures and fits them into the li
     c.run('CRW-09', 'Crew Off', 'TRK-01', 'inactive', '2024-02-01', null)
     old.close()
 
-    const db = openDatabase(path)
+    const db = openDatabase(path).raw
     const drivers = Object.fromEntries(db.prepare('SELECT id, shift, truck_id, photo FROM drivers').all().map((r) => [r.id, r]))
     assert.equal(drivers['DRV-03'].shift, 'morning', "the truck's driver keeps the morning place")
     assert.equal(drivers['DRV-01'].shift, null, 'second morning driver taken off the roster (record kept)')

@@ -21,7 +21,7 @@ mock.timers.enable({ apis: ['Date'], now: WED_0900 })
 let server, base, api
 before(async () => {
   delete process.env.SMTP_HOST
-  api = createApi({ db: openDatabase(':memory:'), tickMs: 0 })
+  api = await createApi({ db: openDatabase(':memory:'), tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   await new Promise((r) => (server = app.listen(0, r)))

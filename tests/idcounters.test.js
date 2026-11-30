@@ -25,7 +25,7 @@ after(() => {
 async function start(file) {
   delete process.env.SMTP_HOST
   const db = openDatabase(file)
-  const api = createApi({ db, tickMs: 0 })
+  const api = await createApi({ db, tickMs: 0 })
   const app = express()
   app.use('/api', api.router)
   const server = await new Promise((r) => {
@@ -109,7 +109,7 @@ test('IDs held by history stay reserved after the route is deleted', async () =>
   await s.ok(s.act('truck/assignRoute', { id: 'TRK-01', routeId: null }), 'unassign')
   await s.ok(s.act('route/delete', { id: historyRoute.id }), 'delete')
   // Remove the counters row, so only history protects the IDs (like a database from before this fix).
-  s.db.prepare("DELETE FROM settings WHERE key = 'idCounters'").run()
+  s.db.raw.prepare("DELETE FROM settings WHERE key = 'idCounters'").run()
   s.close()
 
   const again = await start(file) // restart: no counters row, history only
@@ -144,7 +144,7 @@ test('repeated and simultaneous creation gives unique, increasing IDs', async ()
   assert.equal(c.STP, Math.max(...stopIds.map(num)), 'stop counter = highest stop issued')
   assert.equal(c.SCH, Math.max(...schedIds.map(num)), 'schedule counter = highest schedule issued')
   // In the database too: every stop ID once.
-  assert.equal(s.db.prepare('SELECT COUNT(*) n FROM route_stops').get().n, s.db.prepare('SELECT COUNT(DISTINCT id) n FROM route_stops').get().n)
+  assert.equal(s.db.raw.prepare('SELECT COUNT(*) n FROM route_stops').get().n, s.db.raw.prepare('SELECT COUNT(DISTINCT id) n FROM route_stops').get().n)
   s.close()
 })
 
@@ -182,7 +182,7 @@ test('a second server on the same database file cannot issue a duplicate or over
   assert.equal(fromB.status, 409, 'the stale server is refused')
   assert.match(fromB.json.error, /another CleanTrack server/)
   // (SCH-DEMO: the sample schedule a new test database's demo route comes with.)
-  const rows = a.db.prepare("SELECT id, days_json FROM route_schedules WHERE id <> 'SCH-DEMO'").all()
+  const rows = a.db.raw.prepare("SELECT id, days_json FROM route_schedules WHERE id <> 'SCH-DEMO'").all()
   assert.deepEqual(rows.map((r) => r.id), [aSchedule], "only A's schedule is saved; nothing was overwritten")
   // Any other change from the stale server is refused too (no silent overwrite).
   assert.equal((await b.act('settings/update', { completionTarget: 70 })).status, 409)

@@ -35,7 +35,7 @@ mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-02T01:00:00Z') })
 const servers = []
 async function serve(dbPath, demoReset = {}) {
   const db = openDatabase(dbPath)
-  const api = createApi({ db, tickMs: 0, demoReset: { mainDbPath: MAIN, baselinePath: BASE, ...demoReset } })
+  const api = await createApi({ db, tickMs: 0, demoReset: { mainDbPath: MAIN, baselinePath: BASE, ...demoReset } })
   const app = express()
   app.use('/api', api.router)
   const server = await new Promise((r) => {
@@ -47,7 +47,11 @@ async function serve(dbPath, demoReset = {}) {
     return { status: res.status, json: await res.json().catch(() => null) }
   }
   const login = async (role, identifier, password) => (await call('/auth/login', { body: { role, identifier, password } })).json.token
-  const close = () => new Promise((r) => { api.close(); server.close(r); db.close() })
+  const close = async () => {
+    await new Promise((r) => server.close(r))
+    await api.close()
+    await db.close()
+  }
   const s = { db, call, login, close, act: (token, type, payload) => call('/actions', { token, body: { type, payload } }) }
   servers.push(s)
   return s
@@ -60,7 +64,7 @@ const fileHash = (p) => {
   db.close()
   return h.digest('hex')
 }
-const rows = (db, t) => JSON.stringify(db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all())
+const rows = (db, t) => JSON.stringify((db.raw ?? db).prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all())
 const setup = (args = [], env = {}) =>
   spawnSync(process.execPath, ['scripts/demo-setup.mjs', ...args], { cwd: join(import.meta.dirname, '..'), encoding: 'utf8', env: { ...process.env, NODE_ENV: 'test', DB_PATH: MAIN, CLEANTRACK_DEMO_DIR: DEMO_DIR, ...env } })
 
@@ -150,18 +154,18 @@ test('Demo Reset on the demo copy: activity and route setup back to the baseline
   assert.equal((await demo.act(adm, 'resident/assignRoute', { residentId: 'RES-402', routeId: tempRoute.id })).status, 200)
   const keep = ['accounts', 'maintenance_records', 'drivers', 'crew_members', 'schedules', 'schedule_exceptions', 'settings', 'schema_migrations']
   const kept = Object.fromEntries(keep.map((t) => [t, rows(demo.db, t)]))
-  const withoutRoute = (t) => JSON.stringify(demo.db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all().map(({ route_id, ...rest }) => rest)) // eslint-disable-line no-unused-vars
+  const withoutRoute = (t) => JSON.stringify(demo.db.raw.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all().map(({ route_id, ...rest }) => rest)) // eslint-disable-line no-unused-vars
   const keptTrucks = withoutRoute('trucks')
   const keptResidents = withoutRoute('residents')
-  const secret = demo.db.prepare("SELECT value FROM meta WHERE key='token_secret'").get().value
-  assert.ok(demo.db.prepare('SELECT COUNT(*) n FROM collection_runs').get().n > 0)
+  const secret = demo.db.raw.prepare("SELECT value FROM meta WHERE key='token_secret'").get().value
+  assert.ok(demo.db.raw.prepare('SELECT COUNT(*) n FROM collection_runs').get().n > 0)
 
   const r = await demo.call('/admin/reset', { token: adm, body: { confirm: 'RESET DEMO DATA' } })
   assert.equal(r.status, 200, r.json?.error)
   assert.equal(r.json.restored.collection_runs, 0)
   const base = new DatabaseSync(BASE, { readOnly: true })
   for (const t of ['collection_runs', 'collection_records', 'reports', 'report_history', 'notifications', 'broadcasts', 'location_history', 'collection_feedback', 'driver_issues', 'routes', 'route_stops', 'route_schedules']) assert.equal(rows(demo.db, t), rows(base, t), `${t} restored to the baseline`)
-  const routeOf = (d, t, id) => d.prepare(`SELECT route_id FROM "${t}" WHERE id = ?`).get(id)?.route_id ?? null
+  const routeOf = (d, t, id) => (d.raw ?? d).prepare(`SELECT route_id FROM "${t}" WHERE id = ?`).get(id)?.route_id ?? null
   for (const t of base.prepare('SELECT id FROM trucks').all()) assert.equal(routeOf(demo.db, 'trucks', t.id), routeOf(base, 'trucks', t.id), `${t.id}: route as in the baseline`)
   for (const r of base.prepare('SELECT id FROM residents').all()) assert.equal(routeOf(demo.db, 'residents', r.id), routeOf(base, 'residents', r.id), `${r.id}: route choice as in the baseline`)
   assert.equal(routeOf(demo.db, 'trucks', 'TRK-09'), null, 'a truck added later loses the route that no longer exists')
@@ -170,8 +174,8 @@ test('Demo Reset on the demo copy: activity and route setup back to the baseline
   for (const t of keep) assert.equal(rows(demo.db, t), kept[t], `${t} kept`)
   assert.equal(withoutRoute('trucks'), keptTrucks, 'truck records kept (TRK-09 too); only the route assignment changed')
   assert.equal(withoutRoute('residents'), keptResidents, 'resident details kept; only the route choice changed')
-  assert.equal(demo.db.prepare("SELECT value FROM meta WHERE key='token_secret'").get().value, secret, 'sign-in secret unchanged')
-  assert.ok(demo.db.prepare('SELECT * FROM truck_sessions').all().every((x) => x.sim_status === 'idle' && x.active_run_id === null), 'every truck idle, no open route')
+  assert.equal(demo.db.raw.prepare("SELECT value FROM meta WHERE key='token_secret'").get().value, secret, 'sign-in secret unchanged')
+  assert.ok(demo.db.raw.prepare('SELECT * FROM truck_sessions').all().every((x) => x.sim_status === 'idle' && x.active_run_id === null), 'every truck idle, no open route')
 
   // Everyone stays signed in, the apps see the reset data, and work goes on.
   const st = (await demo.call('/state', { token: adm })).json.data

@@ -13,9 +13,9 @@ after(() => {
 test('not configured: logged as not_configured, never sent', async () => {
   delete process.env.SMTP_HOST
   const db = openDatabase(':memory:')
-  assert.equal(queueEmail(db, { eventKey: 'k1', to: 'maria@example.com', subject: 'Hi', body: 'x' }), true)
+  assert.equal(await queueEmail(db, { eventKey: 'k1', to: 'maria@example.com', subject: 'Hi', body: 'x' }), true)
   assert.equal((await processQueue(db)).sent, 0)
-  assert.equal(db.prepare('SELECT status FROM email_log').get().status, 'not_configured')
+  assert.equal(db.raw.prepare('SELECT status FROM email_log').get().status, 'not_configured')
 })
 
 test('configured: failure is retried, success is recorded with the provider response; duplicates ignored', async () => {
@@ -30,19 +30,19 @@ test('configured: failure is retried, success is recorded with the provider resp
     },
   })
   const db = openDatabase(':memory:')
-  assert.equal(queueEmail(db, { eventKey: 'report:1', to: 'maria@example.com', subject: 'Update', body: 'x' }), true)
-  assert.equal(queueEmail(db, { eventKey: 'report:1', to: 'maria@example.com', subject: 'Update', body: 'x' }), false, 'same event not queued twice')
-  assert.equal(queueEmail(db, { eventKey: 'bad', to: '"x;y"<a@b.com>', subject: 's', body: 'b' }), false, 'unsafe address refused')
+  assert.equal(await queueEmail(db, { eventKey: 'report:1', to: 'maria@example.com', subject: 'Update', body: 'x' }), true)
+  assert.equal(await queueEmail(db, { eventKey: 'report:1', to: 'maria@example.com', subject: 'Update', body: 'x' }), false, 'same event not queued twice')
+  assert.equal(await queueEmail(db, { eventKey: 'bad', to: '"x;y"<a@b.com>', subject: 's', body: 'b' }), false, 'unsafe address refused')
 
   await processQueue(db)
-  let row = db.prepare('SELECT * FROM email_log').get()
+  let row = db.raw.prepare('SELECT * FROM email_log').get()
   assert.equal(row.status, 'failed')
   assert.equal(row.attempts, 1)
   assert.match(row.last_error, /timed out/)
 
-  db.prepare('UPDATE email_log SET next_attempt_at = ?').run(new Date(Date.now() - 1000).toISOString()) // retry time reached
+  db.raw.prepare('UPDATE email_log SET next_attempt_at = ?').run(new Date(Date.now() - 1000).toISOString()) // retry time reached
   await processQueue(db)
-  row = db.prepare('SELECT * FROM email_log').get()
+  row = db.raw.prepare('SELECT * FROM email_log').get()
   assert.equal(row.status, 'sent')
   assert.equal(row.attempts, 2)
   assert.equal(row.provider_response, '250 OK queued as 123')
