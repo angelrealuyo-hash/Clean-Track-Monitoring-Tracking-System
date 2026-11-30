@@ -113,8 +113,13 @@ Rules for Supabase mode:
 - Keep `DATABASE_URL` (and `CLEANTRACK_SECRET`) in the git-ignored `.env.supabase` (readable by you only), never in
   `.env`, `VITE_*` variables, frontend code or commits. `npm run dev` and `npm start` read only `.env`, so they never
   switch to Supabase by themselves. Never `export DATABASE_URL` in a terminal.
-- Use the Session pooler connection string with `sslmode=verify-full&sslrootcert=<path to the Supabase CA file>`:
-  without `sslmode` the connection would not be encrypted.
+- Use the Session pooler connection string with `sslmode=verify-full&sslrootcert=<path to the Supabase CA file>`.
+  The server, `db:status` and any tool using the shared adapter **refuse a remote PostgreSQL connection string
+  without `sslmode=verify-full`** (no sslmode, `disable`, `allow`, `prefer`, `require`, `no-verify` and `verify-ca`
+  are all refused, before connecting; the message never shows the connection string). Only local servers
+  (localhost, 127.0.0.1, ::1, Unix sockets) are exempt, for the throwaway test databases. Supabase's dashboard copies
+  connection strings without `sslmode`: add it. As a second layer you can turn on "Enforce SSL on incoming
+  connections" in the Supabase dashboard (Database settings, SSL Configuration).
 - Start it explicitly, only after the approved import: `npm run build`, then
   `node --env-file=.env.supabase server/index.js` (Node does not override variables already set in the shell).
 - Check first with `node --env-file=.env.supabase scripts/db-status.mjs` (read-only): it must say "Up to date".

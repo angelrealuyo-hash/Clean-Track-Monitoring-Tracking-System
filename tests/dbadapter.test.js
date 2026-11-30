@@ -11,7 +11,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import { DatabaseError, SQLSTATE, convertPlaceholders, createQueue, openDatabase, sqliteAdapter } from '../server/db.js'
-import { checkPostgresSchema, parseBigint, PostgresSchemaError } from '../server/dbPostgres.js'
+import { assertSecureConnection, checkPostgresSchema, connectionTarget, InsecureConnectionError, openPostgres, parseBigint, PostgresSchemaError } from '../server/dbPostgres.js'
+import parseConnectionString from 'pg-connection-string'
 import { findAccount, insertAccount, loadState, saveState, tableRows } from '../server/repository.js'
 import { personnelError } from '../server/service.js'
 import { createApi } from '../server/app.js'
@@ -462,4 +463,97 @@ test('the API error handler and the background job log no sensitive values (500 
     await new Promise((r) => server.close(r))
     await api.close()
   }
+})
+
+// ---------- Remote PostgreSQL: encrypted and verified connections only ----------
+
+const FAKE_PW = 'Example-Pass-Not-Real-123' // made-up values: nothing here connects anywhere
+const remoteUrl = (query = '') => `postgresql://user.ref:${FAKE_PW}@db.example.invalid:5432/postgres${query}`
+const withoutPgHost = (fn) => {
+  const saved = process.env.PGHOST
+  delete process.env.PGHOST
+  try {
+    return fn()
+  } finally {
+    if (saved !== undefined) process.env.PGHOST = saved
+  }
+}
+
+test('remote PostgreSQL: only sslmode=verify-full is accepted; local servers are exempt', async () => {
+  const { writeFileSync } = await import('node:fs')
+  const ca = join(dir, 'example-ca.crt')
+  writeFileSync(ca, 'not a real certificate')
+  withoutPgHost(() => {
+    // Accepted remote strings: and the driver really verifies them (an ssl object, rejectUnauthorized not false).
+    for (const url of [remoteUrl('?sslmode=verify-full'), remoteUrl(`?sslmode=verify-full&sslrootcert=${ca}`), remoteUrl('?uselibpqcompat=true&sslmode=verify-full'), remoteUrl('?ssl=no-verify&sslmode=verify-full')]) {
+      assert.deepEqual(assertSecureConnection(url), { local: false }, url.replace(FAKE_PW, '***'))
+      const ssl = parseConnectionString(url).ssl
+      assert.ok(ssl && typeof ssl === 'object' && ssl.rejectUnauthorized !== false, 'the driver verifies the certificate')
+    }
+    // Local servers: any SSL setting (the throwaway test databases).
+    for (const url of ['postgres://u:p@localhost:5432/db', 'postgres://u:p@127.0.0.1:1/db', 'postgres://u:p@[::1]:5432/db', 'postgres://u:p@/db', '/var/run/postgresql db', 'socket:/var/run/postgresql?db=db', 'postgres://u@%2Fvar%2Frun%2Fpostgresql/db'])
+      assert.deepEqual(assertSecureConnection(url), { local: true }, url)
+    // Refused: no sslmode, every weaker mode, ssl= alone, and tricks the driver would follow.
+    const refused = [
+      ['no sslmode', remoteUrl()],
+      ...['disable', 'allow', 'prefer', 'require', 'no-verify', 'verify-ca', 'VERIFY-FULL'].map((m) => [`sslmode=${m}`, remoteUrl(`?sslmode=${m}`)]),
+      ['ssl=true without sslmode', remoteUrl('?ssl=true')],
+      ['ssl=1 without sslmode', remoteUrl('?ssl=1')],
+      ['verify-full then disable (the driver uses the last)', remoteUrl('?sslmode=verify-full&sslmode=disable')],
+      ['localhost in the URL but ?host= points elsewhere', `postgres://u:${FAKE_PW}@localhost/db?host=db.example.invalid`],
+    ]
+    for (const [label, url] of refused) {
+      const err = (() => {
+        try {
+          assertSecureConnection(url)
+        } catch (e) {
+          return e
+        }
+      })()
+      assert.ok(err instanceof InsecureConnectionError, `refused: ${label}`)
+      assert.match(err.message, /sslmode=verify-full/)
+      for (const secret of [FAKE_PW, 'user.ref', 'db.example.invalid', url]) assert.ok(!err.message.includes(secret), `${label}: message shows no connection details`)
+    }
+    // Unreadable strings are refused without echoing them.
+    for (const bad of ['', undefined, 42]) assert.throws(() => assertSecureConnection(bad), (e) => e instanceof InsecureConnectionError && /not a valid/.test(e.message))
+  })
+  // An empty host means PGHOST: a remote PGHOST is not "local".
+  const saved = process.env.PGHOST
+  process.env.PGHOST = 'db.example.invalid'
+  try {
+    assert.throws(() => assertSecureConnection('postgres://u:p@/db'), InsecureConnectionError)
+  } finally {
+    if (saved === undefined) delete process.env.PGHOST
+    else process.env.PGHOST = saved
+  }
+})
+
+test('connectionTarget reads host and sslmode exactly like the driver (pg-connection-string)', () => {
+  const urls = [
+    remoteUrl('?sslmode=verify-full'),
+    remoteUrl('?sslmode=verify-full&sslmode=disable'),
+    remoteUrl('?sslmode=disable&sslmode=verify-full'),
+    `postgres://u:${FAKE_PW}@localhost/db?host=db.example.invalid`,
+    'postgres://u:p@localhost:5432/db',
+    'postgres://u:p@[::1]:5432/db',
+    'postgres://u:p@/db',
+    '/var/run/postgresql db',
+    'socket:/var/run/postgresql?db=db',
+    'postgres://u@%2Fvar%2Frun%2Fpostgresql/db',
+    'postgresql://u:p%20q@db.example.invalid/my db?sslmode=verify-full',
+  ]
+  for (const url of urls) {
+    const driver = parseConnectionString(url)
+    const ours = connectionTarget(url)
+    assert.equal(ours.host, driver.host ?? '', `host of ${url.replace(FAKE_PW, '***')}`)
+    assert.equal(ours.params.sslmode, driver.sslmode, `sslmode of ${url.replace(FAKE_PW, '***')}`)
+  }
+})
+
+test('openPostgres refuses an insecure remote connection string before connecting', async () => {
+  const started = Date.now()
+  const err = await openPostgres({ connectionString: remoteUrl('?sslmode=require') }).catch((e) => e)
+  assert.ok(err instanceof InsecureConnectionError)
+  assert.ok(!err.message.includes(FAKE_PW) && !err.message.includes('db.example.invalid'))
+  assert.ok(Date.now() - started < 1000, 'refused immediately (no network attempt)')
 })

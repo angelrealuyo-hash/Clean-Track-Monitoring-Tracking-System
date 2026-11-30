@@ -38,6 +38,76 @@ export function parseBigint(text) {
   return Number.isSafeInteger(n) && String(n) === String(text).replace(/^\+/, '') ? n : text
 }
 
+// ---------- Encrypted, verified connections to remote servers ----------
+// A remote PostgreSQL connection must verify the server's certificate AND its
+// name (sslmode=verify-full); otherwise the password and every query could be
+// read or redirected on the way. Without sslmode the driver does not encrypt
+// at all, and Supabase's dashboard copies connection strings without one.
+// Local servers (localhost, 127.0.0.1, ::1, Unix sockets: the throwaway test
+// databases) are exempt. Messages never contain the connection string.
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1'])
+
+export class InsecureConnectionError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'InsecureConnectionError'
+  }
+}
+
+/**
+ * Where a connection string points, read with the same rules as the driver
+ * (pg-connection-string): a ?host= parameter overrides the host, the last of
+ * repeated parameters wins, Unix sockets are paths. Returns { host, params }.
+ * Throws InsecureConnectionError (without the string) if it cannot be read.
+ */
+export function connectionTarget(connectionString) {
+  const invalid = () => new InsecureConnectionError('DATABASE_URL is not a valid PostgreSQL connection string. Nothing was connected.')
+  if (typeof connectionString !== 'string' || !connectionString) throw invalid()
+  if (connectionString.charAt(0) === '/') return { host: connectionString.split(' ')[0], params: {} }
+  let str = connectionString
+  if (/ |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/i.test(str)) str = encodeURI(str).replace(/%25(\d\d)/g, '%$1')
+  let url
+  let dummyHost = false
+  try {
+    try {
+      url = new URL(str, 'postgres://base')
+    } catch {
+      url = new URL(str.replace('@/', '@___DUMMY___/'), 'postgres://base')
+      dummyHost = true
+    }
+  } catch {
+    throw invalid()
+  }
+  const params = {}
+  for (const [key, value] of url.searchParams.entries()) params[key] = value // the last one wins, as in the driver
+  try {
+    if (url.protocol === 'socket:') return { host: decodeURI(url.pathname), params }
+    const hostname = (dummyHost ? '' : url.hostname).replace(/^\[(.+)\]$/, '$1')
+    return { host: params.host || decodeURIComponent(hostname), params }
+  } catch {
+    throw invalid()
+  }
+}
+
+/**
+ * Throws InsecureConnectionError unless the connection string is for a local
+ * server or uses sslmode=verify-full. Returns { local } when it is acceptable.
+ * Checked before any connection is attempted (openPostgres).
+ */
+export function assertSecureConnection(connectionString) {
+  const { host, params } = connectionTarget(connectionString)
+  // An empty host means PGHOST, or else localhost (the driver's default).
+  const effectiveHost = host || process.env.PGHOST || 'localhost'
+  if (LOCAL_HOSTS.has(effectiveHost) || effectiveHost.startsWith('/')) return { local: true }
+  if (params.sslmode === 'verify-full') return { local: false }
+  const mode = params.sslmode === undefined ? 'has no sslmode' : /^[a-z-]{1,20}$/.test(params.sslmode) ? `uses sslmode=${params.sslmode}` : 'uses an unsupported sslmode'
+  throw new InsecureConnectionError(
+    `Refusing to connect: a remote PostgreSQL connection must verify the server's certificate and name (sslmode=verify-full), but DATABASE_URL ${mode}. ` +
+      "Add sslmode=verify-full&sslrootcert=<path to the server's CA certificate> (Supabase: Database settings, SSL Configuration). Nothing was connected.",
+  )
+}
+
 export class PostgresSchemaError extends Error {
   constructor(message, { pending = [], unknown = [] } = {}) {
     super(message)
@@ -98,6 +168,7 @@ export async function openPostgres({ connectionString, pool, checkSchema = true,
   let ownPool = false
   if (!pool) {
     if (!connectionString) throw new Error('DATABASE_URL is not set.')
+    assertSecureConnection(connectionString) // before any connection: remote servers need sslmode=verify-full
     const pg = (await import('pg')).default
     const types = { getTypeParser: (oid, format) => (oid === INT8_OID && format !== 'binary' ? parseBigint : pg.types.getTypeParser(oid, format)) }
     pool = new pg.Pool({ connectionString, max, types, application_name: 'cleantrack', idleTimeoutMillis: 30_000, connectionTimeoutMillis: 15_000 })
