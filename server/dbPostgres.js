@@ -11,11 +11,15 @@
 //   in helpers given this adapter) runs on that connection. The outermost
 //   level takes a database-wide write lock first (like SQLite's BEGIN
 //   IMMEDIATE), so two servers' saves can never interleave.
-// - The schema is NEVER changed at startup: openPostgres() refuses to start
-//   when a migration in supabase/migrations has not been applied. Migrations
-//   run only through `npm run db:migrate` (migratePostgres).
+// - Migrations: Supabase is the ONLY migration authority for PostgreSQL. The
+//   files in supabase/migrations are deployed by Supabase (its GitHub
+//   integration or the Supabase CLI), which records each one in
+//   supabase_migrations.schema_migrations. CleanTrack never applies,
+//   records, repairs or reconciles migrations: openPostgres() only READS that
+//   history and refuses to start unless it matches the files exactly
+//   (checkPostgresSchema). `npm run db:status` shows the same comparison.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseError, convertPlaceholders, postgresError } from './dbShared.js'
@@ -35,24 +39,60 @@ export function parseBigint(text) {
 }
 
 export class PostgresSchemaError extends Error {
-  constructor(message, missing = []) {
+  constructor(message, { pending = [], unknown = [] } = {}) {
     super(message)
     this.name = 'PostgresSchemaError'
-    this.missing = missing
+    this.pending = pending // local migrations missing from the database's history ("<version>_<name>")
+    this.unknown = unknown // versions in the database's history with no local file
   }
 }
 
-/** Migration files (sorted) that the database must have applied. */
-export function postgresMigrationFiles(dir = POSTGRES_MIGRATIONS_DIR) {
-  return readdirSync(dir)
-    .filter((f) => f.endsWith('.sql'))
-    .sort()
+// Supabase's migration history (created and written only by Supabase).
+export const SUPABASE_HISTORY_TABLE = 'supabase_migrations.schema_migrations'
+// The Supabase CLI's filename rule (MIGRATE_FILE_PATTERN in the CLI source):
+// `<digits>_<name>.sql`; the version is the digits, compared as text.
+export const SUPABASE_MIGRATION_FILE = /^([0-9]+)_(.*)\.sql$/u
+
+/**
+ * The local migrations as Supabase sees them: [{ version, name, file }] in
+ * version order. A .sql file that does not follow Supabase's naming, or two
+ * files with one version, is an error (never skipped silently).
+ */
+export function supabaseMigrations(dir = POSTGRES_MIGRATIONS_DIR) {
+  const out = []
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql'))) {
+    const m = SUPABASE_MIGRATION_FILE.exec(file)
+    if (!m) throw new PostgresSchemaError(`supabase/migrations/${file} does not follow Supabase's <version>_<name>.sql naming. Nothing was checked.`)
+    out.push({ version: m[1], name: m[2], file })
+  }
+  out.sort((a, b) => (a.version < b.version ? -1 : a.version > b.version ? 1 : 0))
+  for (let i = 1; i < out.length; i++)
+    if (out[i].version === out[i - 1].version) throw new PostgresSchemaError(`Two migration files share version ${out[i].version} (${out[i - 1].file}, ${out[i].file}). Nothing was checked.`)
+  return out
+}
+
+/** The versions in Supabase's migration history (sorted), or null when the history table does not exist. Read-only. */
+export async function readSupabaseHistory(db) {
+  const table = await db.get(`SELECT to_regclass('${SUPABASE_HISTORY_TABLE}') AS t`)
+  if (!table?.t) return null
+  return (await db.all(`SELECT version FROM ${SUPABASE_HISTORY_TABLE} ORDER BY version`)).map((r) => String(r.version))
+}
+
+/** Local files vs history: { applied, pending, unknown }. Exact version match only. */
+export function compareMigrations(local, historyVersions) {
+  const inHistory = new Set(historyVersions)
+  const localVersions = new Set(local.map((m) => m.version))
+  return {
+    applied: local.filter((m) => inHistory.has(m.version)),
+    pending: local.filter((m) => !inHistory.has(m.version)),
+    unknown: historyVersions.filter((v) => !localVersions.has(v)),
+  }
 }
 
 /**
  * Opens a pooled PostgreSQL adapter. `pool` may be given (tests); otherwise
- * one is created from `connectionString`. Checks the schema unless
- * checkSchema is false (the migration command).
+ * one is created from `connectionString`. Checks Supabase's migration
+ * history unless checkSchema is false (`npm run db:status`, which reports instead).
  */
 export async function openPostgres({ connectionString, pool, checkSchema = true, max = 5, migrationsDir = POSTGRES_MIGRATIONS_DIR } = {}) {
   let ownPool = false
@@ -165,42 +205,28 @@ class PostgresAdapter {
   }
 }
 
-/** Throws PostgresSchemaError unless every migration file has been applied. Read-only. */
-export async function checkPostgresSchema(db, dir = POSTGRES_MIGRATIONS_DIR) {
-  const required = postgresMigrationFiles(dir)
-  const table = await db.get("SELECT to_regclass('public.schema_migrations') AS t")
-  if (!table?.t)
-    throw new PostgresSchemaError('The PostgreSQL database has no CleanTrack schema yet. Apply it with "npm run db:migrate" (see docs/SUPABASE.md). The server never changes the schema by itself.', required)
-  const applied = new Set((await db.all('SELECT name FROM schema_migrations')).map((r) => r.name))
-  const missing = required.filter((f) => !applied.has(f))
-  if (missing.length)
-    throw new PostgresSchemaError(`The PostgreSQL schema is not up to date: ${missing.length} migration(s) not applied (${missing.join(', ')}). Apply them with "npm run db:migrate". The server never changes the schema by itself.`, missing)
-  return { applied: required.length }
-}
+const NEVER_REPAIR = 'CleanTrack never changes the schema or the migration history; deploy migrations only through Supabase, as an approved step, and never repair the history automatically.'
 
 /**
- * Applies the migrations in supabase/migrations that are not applied yet,
- * each in its own transaction, recording it in schema_migrations. Only for
- * `npm run db:migrate` and the isolated PostgreSQL tests.
+ * Throws PostgresSchemaError unless Supabase's migration history matches the
+ * files in supabase/migrations exactly: the history table exists, every local
+ * version is in it (none pending), and it has no version without a local file
+ * (none unknown). Strictly read-only: two SELECTs, no writes.
  */
-export async function migratePostgres(db, { dir = POSTGRES_MIGRATIONS_DIR, log = () => {} } = {}) {
-  const files = postgresMigrationFiles(dir)
-  const hasTable = Boolean((await db.get("SELECT to_regclass('public.schema_migrations') AS t"))?.t)
-  if (!hasTable) {
-    // A database without the history table must not hold CleanTrack tables.
-    const existing = await db.get("SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('accounts', 'trucks', 'routes', 'residents', 'meta')")
-    if (existing.n > 0) throw new PostgresSchemaError('CleanTrack tables exist but schema_migrations does not: refusing to guess which migrations ran. Nothing was changed.')
+export async function checkPostgresSchema(db, dir = POSTGRES_MIGRATIONS_DIR) {
+  const local = supabaseMigrations(dir)
+  const history = await readSupabaseHistory(db)
+  if (history === null)
+    throw new PostgresSchemaError(
+      `This PostgreSQL database has no Supabase migration history (${SUPABASE_HISTORY_TABLE}), so the CleanTrack schema has not been deployed. ${NEVER_REPAIR}`,
+      { pending: local.map((m) => m.file) },
+    )
+  const { pending, unknown } = compareMigrations(local, history)
+  if (pending.length || unknown.length) {
+    const parts = []
+    if (pending.length) parts.push(`${pending.length} migration(s) not deployed: ${pending.map((m) => m.file).join(', ')}`)
+    if (unknown.length) parts.push(`${unknown.length} version(s) in the database's history with no file in supabase/migrations (the database is ahead of this code or the history differs): ${unknown.join(', ')}`)
+    throw new PostgresSchemaError(`The PostgreSQL migration history does not match this code: ${parts.join('; ')}. ${NEVER_REPAIR}`, { pending: pending.map((m) => m.file), unknown })
   }
-  const applied = hasTable ? new Set((await db.all('SELECT name FROM schema_migrations')).map((r) => r.name)) : new Set()
-  const done = []
-  for (const file of files) {
-    if (applied.has(file)) continue
-    await db.transaction(async () => {
-      await db.exec(readFileSync(join(dir, file), 'utf8'))
-      await db.run('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)', [file, new Date().toISOString()])
-    })
-    done.push(file)
-    log(`applied ${file}`)
-  }
-  return { applied: done, total: files.length }
+  return { applied: local.length }
 }

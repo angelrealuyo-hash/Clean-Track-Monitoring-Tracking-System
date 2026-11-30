@@ -149,16 +149,47 @@ test('personnel rule errors map to the same answers on both databases (409 / 400
   assert.equal(personnelError(second).status, 409, 'second morning driver -> 409')
 })
 
-test('PostgreSQL schema check: refuses a missing schema or missing migrations, changes nothing', async () => {
-  const fake = (tableExists, names) => ({
-    get: async () => ({ t: tableExists ? 'schema_migrations' : null }),
-    all: async () => names.map((name) => ({ name })),
+test('migration files are read with the Supabase CLI rule: <digits>_<name>.sql, version compared as text', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { supabaseMigrations, SUPABASE_MIGRATION_FILE } = await import('../server/dbPostgres.js')
+  // The same pattern as MIGRATE_FILE_PATTERN in the Supabase CLI source.
+  assert.equal(String(SUPABASE_MIGRATION_FILE), String(/^([0-9]+)_(.*)\.sql$/u))
+  assert.deepEqual(supabaseMigrations().map((m) => [m.version, m.name, m.file]), [
+    ['20261126000000', 'cleantrack_schema', '20261126000000_cleantrack_schema.sql'],
+    ['20261130000000', 'order_columns', '20261130000000_order_columns.sql'],
+  ])
+  const d = mkdtempSync(join(dir, 'mig-'))
+  for (const f of ['20270101000000_b.sql', '20261201000000_a_with_underscores.sql', 'README.md']) writeFileSync(join(d, f), '-- x')
+  assert.deepEqual(supabaseMigrations(d).map((m) => [m.version, m.name]), [['20261201000000', 'a_with_underscores'], ['20270101000000', 'b']], 'sorted by version; non-.sql files ignored like the CLI')
+  writeFileSync(join(d, 'notes.sql'), '-- not a migration name')
+  assert.throws(() => supabaseMigrations(d), /does not follow Supabase's <version>_<name>.sql naming/, 'never skipped silently')
+  const d2 = mkdtempSync(join(dir, 'mig-'))
+  for (const f of ['20261201000000_one.sql', '20261201000000_two.sql']) writeFileSync(join(d2, f), '-- x')
+  assert.throws(() => supabaseMigrations(d2), /share version 20261201000000/)
+})
+
+test('PostgreSQL startup check reads only Supabase history, refuses any mismatch, and never writes', async () => {
+  const { SUPABASE_HISTORY_TABLE } = await import('../server/dbPostgres.js')
+  const queries = []
+  const fake = (versions) => ({
+    get: async (sql) => (queries.push(sql), { t: versions ? SUPABASE_HISTORY_TABLE : null }),
+    all: async (sql) => (queries.push(sql), (versions ?? []).map((version) => ({ version }))),
     run: async () => assert.fail('the check never writes'),
     exec: async () => assert.fail('the check never writes'),
+    transaction: async () => assert.fail('the check never opens a transaction'),
   })
-  await assert.rejects(checkPostgresSchema(fake(false, [])), (e) => e instanceof PostgresSchemaError && /no CleanTrack schema yet/.test(e.message) && /npm run db:migrate/.test(e.message))
-  await assert.rejects(checkPostgresSchema(fake(true, ['20261126000000_cleantrack_schema.sql'])), (e) => e instanceof PostgresSchemaError && e.missing.includes('20261130000000_order_columns.sql'))
-  assert.deepEqual(await checkPostgresSchema(fake(true, ['20261126000000_cleantrack_schema.sql', '20261130000000_order_columns.sql'])), { applied: 2 })
+  // No history table: nothing deployed.
+  await assert.rejects(checkPostgresSchema(fake(null)), (e) => e instanceof PostgresSchemaError && /no Supabase migration history \(supabase_migrations\.schema_migrations\)/.test(e.message) && e.pending.length === 2)
+  // A local migration not deployed.
+  await assert.rejects(checkPostgresSchema(fake(['20261126000000'])), (e) => e instanceof PostgresSchemaError && e.pending.join() === '20261130000000_order_columns.sql' && e.unknown.length === 0)
+  // An unknown version in the history (database ahead of the code).
+  await assert.rejects(checkPostgresSchema(fake(['20261126000000', '20261130000000', '20261215000000'])), (e) => e instanceof PostgresSchemaError && e.unknown.join() === '20261215000000' && /never repair the history automatically/.test(e.message))
+  // A version recorded under a different number is not "close enough".
+  await assert.rejects(checkPostgresSchema(fake(['20261126000000', '2026113000000'])), (e) => e.pending.length === 1 && e.unknown.join() === '2026113000000')
+  // Exact match: accepted.
+  assert.deepEqual(await checkPostgresSchema(fake(['20261126000000', '20261130000000'])), { applied: 2 })
+  assert.ok(queries.every((q) => /^SELECT /.test(q)), 'only SELECT statements')
+  assert.ok(queries.every((q) => !/public\.schema_migrations|FROM schema_migrations/.test(q)), "CleanTrack's old history table is never consulted")
 })
 
 test('Demo Reset is locked on PostgreSQL, whatever the settings say', async () => {

@@ -129,7 +129,7 @@ Copy `.env.example` to `.env`. Nothing is required for development; production n
 |---|---|
 | `PORT` | Port for `npm start` (default 3000) |
 | `DB_PATH` | SQLite file (default `server/data/cleantrack.db`) |
-| `DATABASE_URL` | PostgreSQL instead of SQLite (server-only; schema applied with `npm run db:migrate`, never by the server) |
+| `DATABASE_URL` | PostgreSQL instead of SQLite (server-only; schema deployed by Supabase, checked by the server; `npm run db:status` shows it) |
 | `CLEANTRACK_SECRET` | Secret for sign-in tokens. Required in production, on PostgreSQL and in demo mode (32+ random characters); see Security settings |
 | `CLEANTRACK_ADMIN_PASSWORD`, `CLEANTRACK_ADMIN_EMAIL` | Admin account for a new, empty production / PostgreSQL / demo-mode database (password 12+ characters, never a public demo password) |
 | `CLEANTRACK_DEMO_MODE` | `true` for the deployed defense demo: PostgreSQL's rules (12+ character passwords, public demo passwords refused, no password-free sign-in) |
@@ -168,8 +168,8 @@ it as locked.
 ## How it works
 
 - **Server** (`server/`): Express API + SQLite or PostgreSQL through one adapter (`server/db.js`). SQLite tables are
-  created by `server/migrations/` when the server opens the file; PostgreSQL uses `supabase/migrations/` (applied
-  only by `npm run db:migrate`).
+  created by `server/migrations/` when the server opens the file; PostgreSQL uses `supabase/migrations/`, deployed
+  only by Supabase (the server checks Supabase's migration history and never changes the schema).
   Demo data is added only to an empty database. **Demo Reset** works only on a demo copy (see "Demo Reset" below);
   on the main database it is locked and the server refuses `POST /api/admin/reset`.
 - **Time zone**: every "today", weekday and clock time (collection days, Start Route, reminders, Pick Up Check) is

@@ -9,7 +9,9 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import express from 'express'
 import { openDatabase, SQLSTATE } from '../server/db.js'
-import { migratePostgres, openPostgres, PostgresSchemaError, postgresMigrationFiles } from '../server/dbPostgres.js'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { openPostgres, PostgresSchemaError, POSTGRES_MIGRATIONS_DIR, supabaseMigrations } from '../server/dbPostgres.js'
 import { findAccount, insertAccount, loadState, logLocation, recentLocations, saveState } from '../server/repository.js'
 import { personnelError } from '../server/service.js'
 import { queueEmail } from '../server/email.js'
@@ -58,11 +60,31 @@ async function newDatabase() {
   u.pathname = `/${name}`
   return u.toString()
 }
-/** A new database with the CleanTrack schema; returns { url, db }. */
+/**
+ * TEST DATABASES ONLY: deploys migration files the way the Supabase CLI does,
+ * so these local databases look like a Supabase deployment. The history table
+ * uses the CLI's own definition (supabase_migrations.schema_migrations:
+ * version text PRIMARY KEY, statements text[], name text) and each file runs
+ * with its history row in one transaction. (The CLI stores the file split
+ * into statements; here the whole file is one element: the server reads only
+ * `version`.) CleanTrack itself contains no code that writes this history.
+ */
+async function deployLikeSupabase(db, { versions = null } = {}) {
+  await db.exec('CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (version text NOT NULL PRIMARY KEY); ALTER TABLE supabase_migrations.schema_migrations ADD COLUMN IF NOT EXISTS statements text[]; ALTER TABLE supabase_migrations.schema_migrations ADD COLUMN IF NOT EXISTS name text')
+  for (const m of supabaseMigrations()) {
+    if (versions && !versions.includes(m.version)) continue
+    const sql = readFileSync(join(POSTGRES_MIGRATIONS_DIR, m.file), 'utf8')
+    await db.transaction(async () => {
+      await db.exec(sql)
+      await db.run('INSERT INTO supabase_migrations.schema_migrations(version, name, statements) VALUES (?, ?, ?)', [m.version, m.name, [sql]])
+    })
+  }
+}
+/** A new database with the CleanTrack schema deployed (Supabase-style); returns { url, db }. */
 async function migrated() {
   const url = await newDatabase()
   const db = await openPostgres({ connectionString: url, checkSchema: false })
-  await migratePostgres(db)
+  await deployLikeSupabase(db)
   return { url, db }
 }
 /** Deployment-like environment for the server (strict rules apply). */
@@ -89,17 +111,16 @@ async function serve(api) {
 
 // ---------- Schema and migrations ----------
 
-test('schema: refused until migrated; db:migrate applies every file once; the server never migrates', { skip }, async () => {
+test('schema: refused until Supabase has deployed every migration; accepted once the history matches', { skip }, async () => {
   const url = await newDatabase()
-  await assert.rejects(openPostgres({ connectionString: url }), (e) => e instanceof PostgresSchemaError && /no CleanTrack schema yet/.test(e.message))
+  await assert.rejects(openPostgres({ connectionString: url }), (e) => e instanceof PostgresSchemaError && /no Supabase migration history/.test(e.message))
   const db = await openPostgres({ connectionString: url, checkSchema: false })
   try {
-    const files = postgresMigrationFiles()
-    assert.deepEqual(files, ['20261126000000_cleantrack_schema.sql', '20261130000000_order_columns.sql'])
-    assert.deepEqual((await migratePostgres(db)).applied, files)
-    assert.deepEqual((await migratePostgres(db)).applied, [], 'nothing applied twice')
+    assert.deepEqual(supabaseMigrations().map((m) => m.version), ['20261126000000', '20261130000000'])
+    await deployLikeSupabase(db)
     const checked = await openPostgres({ connectionString: url })
     await checked.close()
+    assert.deepEqual((await db.all('SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version')).map((r) => [r.version, r.name]), [['20261126000000', 'cleantrack_schema'], ['20261130000000', 'order_columns']])
     const tables = (await db.all("SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")).map((r) => [r.tablename, r.rowsecurity])
     assert.equal(tables.length, 28, '28 CleanTrack tables')
     assert.ok(tables.every(([, rls]) => rls === true), 'row level security on every table')
@@ -110,28 +131,51 @@ test('schema: refused until migrated; db:migrate applies every file once; the se
   }
 })
 
-test('schema: a missing migration stops the server; tables without a history are never guessed', { skip }, async () => {
+test('schema: a pending migration or an unknown version stops the server; the old CleanTrack history is ignored', { skip }, async () => {
   const url = await newDatabase()
   const db = await openPostgres({ connectionString: url, checkSchema: false })
   try {
-    const { readFileSync } = await import('node:fs')
-    const { join } = await import('node:path')
-    const { POSTGRES_MIGRATIONS_DIR } = await import('../server/dbPostgres.js')
-    await db.transaction(async () => {
-      await db.exec(readFileSync(join(POSTGRES_MIGRATIONS_DIR, '20261126000000_cleantrack_schema.sql'), 'utf8'))
-      await db.run('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)', ['20261126000000_cleantrack_schema.sql', new Date().toISOString()])
-    })
-    await assert.rejects(openPostgres({ connectionString: url }), (e) => e instanceof PostgresSchemaError && e.missing.join() === '20261130000000_order_columns.sql')
+    await deployLikeSupabase(db, { versions: ['20261126000000'] })
+    // Rows in CleanTrack's old table (public.schema_migrations) must not count as deployed.
+    await db.run('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)', ['20261130000000_order_columns.sql', 'now'])
+    const pendingErr = await openPostgres({ connectionString: url }).catch((e) => e)
+    assert.ok(pendingErr instanceof PostgresSchemaError)
+    assert.deepEqual(pendingErr.pending, ['20261130000000_order_columns.sql'])
     assert.equal(await db.get("SELECT 1 AS ok FROM information_schema.columns WHERE table_name = 'trucks' AND column_name = 'seq'"), undefined, 'the check changed nothing')
+    await deployLikeSupabase(db, { versions: ['20261130000000'] })
+    const ok = await openPostgres({ connectionString: url })
+    await ok.close()
+    // A version the code does not know (database ahead of the code): refused, never ignored.
+    await db.run('INSERT INTO supabase_migrations.schema_migrations(version, name) VALUES (?, ?)', ['20261215000000', 'from_a_newer_release'])
+    const before = JSON.stringify(await db.all('SELECT * FROM supabase_migrations.schema_migrations ORDER BY version'))
+    const unknownErr = await openPostgres({ connectionString: url }).catch((e) => e)
+    assert.ok(unknownErr instanceof PostgresSchemaError)
+    assert.deepEqual(unknownErr.unknown, ['20261215000000'])
+    assert.equal(JSON.stringify(await db.all('SELECT * FROM supabase_migrations.schema_migrations ORDER BY version')), before, 'history untouched (no repair)')
   } finally {
     await db.close()
   }
-  const other = await openPostgres({ connectionString: await newDatabase(), checkSchema: false })
+})
+
+test('schema: the startup check works with a read-only role (it never writes)', { skip }, async () => {
+  const { url, db } = await migrated()
+  const role = `ct_ro_${randomBytes(3).toString('hex')}`
+  const pw = randomBytes(12).toString('hex')
   try {
-    await other.exec('CREATE TABLE accounts (id text)')
-    await assert.rejects(migratePostgres(other), /refusing to guess/)
+    // A login that can only read, and whose transactions are read-only.
+    await db.exec(`CREATE ROLE ${role} LOGIN PASSWORD '${pw}'; ALTER ROLE ${role} SET default_transaction_read_only = on; GRANT USAGE ON SCHEMA supabase_migrations TO ${role}; GRANT SELECT ON supabase_migrations.schema_migrations TO ${role}`)
+    const u = new URL(url)
+    u.username = role
+    u.password = pw
+    const ro = await openPostgres({ connectionString: u.toString() })
+    try {
+      await assert.rejects(ro.run("INSERT INTO supabase_migrations.schema_migrations(version) VALUES ('1')"), (e) => e.code === '25006' || e.code === '42501', 'this role really cannot write')
+    } finally {
+      await ro.close()
+    }
   } finally {
-    await other.close()
+    await db.exec(`REVOKE ALL ON supabase_migrations.schema_migrations FROM ${role}; REVOKE USAGE ON SCHEMA supabase_migrations FROM ${role}`)
+    await db.close()
   }
 })
 

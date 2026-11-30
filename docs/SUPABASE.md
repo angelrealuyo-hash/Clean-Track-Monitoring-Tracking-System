@@ -19,8 +19,14 @@
   sign-ups, the background job and Demo Reset one at a time. Tested with `npm run test:pg` on a throwaway local
   PostgreSQL 16 (Docker), never on Supabase.
 - **Schema:** `supabase/migrations/20261130000000_order_columns.sql` adds `trucks.seq` and `routes.seq` (stable
-  order; SQLite migration `011_order_columns.sql` does the same). The server **checks** the schema on startup and
-  refuses to start if a migration is missing; it **never changes** a PostgreSQL schema itself.
+  order; SQLite migration `011_order_columns.sql` does the same).
+- **Migrations: Supabase is the only authority.** The files in `supabase/migrations` (`<version>_<name>.sql`) are
+  deployed only by Supabase (the GitHub integration's "Deploy to production", or the Supabase CLI), as an
+  approved step. Supabase records each in `supabase_migrations.schema_migrations` (version = the digits before the
+  first `_`). The server only **reads** that history at startup and **refuses to start** if the table is missing,
+  a local migration is not deployed, or the history has a version with no local file. It never applies, records
+  or repairs migrations; `npm run db:status` shows the same comparison (read-only). A mismatch is resolved
+  deliberately, never with an automatic `supabase migration repair`.
 - **Not done yet:** nothing has been applied to the Supabase project. Demo data and the PostgreSQL demo reset come
   in later phases (S3/S4).
 
@@ -42,9 +48,9 @@
 ## Copying the data (when you decide to)
 
 1. Create the Supabase project (region: Singapore is closest to Taguig).
-2. Apply the schema with the migration command (it records each file in `schema_migrations`, which the server
-   checks): with `DATABASE_URL` set, `npm run db:migrate` lists what is missing (changes nothing), then
-   `npm run db:migrate -- --apply --allow-remote` applies it (only as an approved deployment step).
+2. Deploy the schema through Supabase (only as an approved step): the GitHub integration (production branch,
+   "Deploy to production") or the Supabase CLI. Check with `npm run db:status` (read-only) that every migration is
+   deployed and no unknown version exists.
 3. Stop the CleanTrack server (`npm run dev` / `npm start`) so no changes happen during the copy.
 4. Back up the SQLite file (copy `server/data/cleantrack.db*` to a safe place).
 5. Export (the SQLite file is opened read-only):

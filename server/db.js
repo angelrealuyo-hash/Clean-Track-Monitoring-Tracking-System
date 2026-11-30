@@ -5,8 +5,8 @@
 //     server/migrations that have not run yet are applied on opening, as
 //     before. Existing data is never deleted.
 //   - PostgreSQL: only when the server environment sets DATABASE_URL. The
-//     schema is checked and NEVER changed on opening (server/dbPostgres.js);
-//     `npm run db:migrate` applies supabase/migrations.
+//     schema is checked and NEVER changed on opening (server/dbPostgres.js):
+//     Supabase deploys supabase/migrations and is the only migration authority.
 //
 // DATABASE_URL and other database settings are server-only: never put them
 // in VITE_* variables (Vite would send those to the browser).
