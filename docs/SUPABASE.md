@@ -66,23 +66,34 @@
    "Deploy to production") or the Supabase CLI. Check with `npm run db:status` (read-only) that every migration is
    deployed and no unknown version exists.
 3. Stop the CleanTrack server (`npm run dev` / `npm start`) so no changes happen during the copy.
-4. Back up the SQLite file (copy `server/data/cleantrack.db*` to a safe place).
-5. Export (the SQLite file is opened read-only):
+4. Make and verify a backup snapshot with the reviewed backup procedure; the import reads only that snapshot.
+5. Import with `scripts/import-sqlite-to-supabase.mjs` (approved migration plan, revision 2: 61 of 83 rows; today's
+   test activity, `meta.token_secret`, `meta.active_run_id`, `settings.barangayName` and `settings.officePhone` are
+   not imported; the 3 accounts get new private passwords). It accepts only the approved snapshot (SHA-256 checked),
+   reads a private temporary copy, refuses unless all 28 target tables are empty, imports in **one transaction**,
+   and commits only after checking counts, every value, relationships, `seeded_at` present, `token_secret` absent,
+   no public demo password and each new password. A failed run changes nothing; a second run is refused.
 
    ```bash
-   node scripts/export-sqlite-to-postgres.mjs server/data/cleantrack.db my-data.cleantrack-export.sql
+   # Plan only (no database contacted):
+   node scripts/import-sqlite-to-supabase.mjs --source <snapshot.db>
+   # Import (approved step only). The passwords are typed hidden, exist only inside the ( ) subshell,
+   # and are not stored in the shell history:
+   ( read -rs -p 'New admin password: ' CLEANTRACK_IMPORT_ADMIN_PASSWORD; echo
+     read -rs -p 'New driver password: ' CLEANTRACK_IMPORT_DRIVER_PASSWORD; echo
+     read -rs -p 'New resident password: ' CLEANTRACK_IMPORT_RESIDENT_PASSWORD; echo
+     export CLEANTRACK_IMPORT_ADMIN_PASSWORD CLEANTRACK_IMPORT_DRIVER_PASSWORD CLEANTRACK_IMPORT_RESIDENT_PASSWORD
+     node --env-file=.env.supabase scripts/import-sqlite-to-supabase.mjs --source <snapshot.db> --execute --expect-host <host> )
+   # Check (read-only):
+   node --env-file=.env.supabase scripts/import-sqlite-to-supabase.mjs --source <snapshot.db> --verify --expect-host <host>
    ```
 
-6. Load it with your connection string (Supabase → Project Settings → Database). Everything runs in one
-   transaction; it refuses a database that already has CleanTrack data and rolls back unless every table's row
-   count matches the source:
+   Each password: 12+ characters, not a public demo password, all three different. Nothing writes a file with
+   your data; the tool prints only table names, account ids, counts and the target host.
+6. The SQLite database is unchanged and stays the local development database.
 
-   ```bash
-   psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f my-data.cleantrack-export.sql
-   ```
-
-7. Delete the export file. The SQLite database is unchanged and stays the live database until the server is
-   switched.
+`scripts/export-sqlite-to-postgres.mjs` (the earlier full export to a SQL file) copies **every** table, including
+`meta.token_secret` and the public-demo-password hashes: do not use it for the Supabase project.
 
 ## Switching the server to PostgreSQL
 

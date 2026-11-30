@@ -20,6 +20,10 @@ import { hashPassword } from '../server/auth.js'
 import { demoPasswords } from '../server/demoAccounts.js'
 import { publicPasswordAccounts, UnsafeCredentialsError } from '../server/credentials.js'
 import { POSTGRES_LOCKED_MESSAGE } from '../server/demoReset.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { buildImport, checkTarget, executeImport, ImportRefused } from '../scripts/import-sqlite-to-supabase.mjs'
+import { makeImportFixture } from './importFixture.js'
 
 const BASE_URL = process.env.CLEANTRACK_TEST_PG_URL
 const skip = BASE_URL ? false : 'PostgreSQL tests run with `npm run test:pg` (local throwaway database)'
@@ -562,6 +566,90 @@ test('server as a non-superuser owner after the security migration: seed, sign-i
     await db.close().catch(() => {})
     await db2?.close().catch(() => {}) // createApi closes only databases it opened itself
     await su.close()
+  }
+})
+
+// ---------- Import tool (scripts/import-sqlite-to-supabase.mjs), on a fixture ----------
+
+const importDir = BASE_URL ? mkdtempSync(join(tmpdir(), 'cleantrack-import-pg-')) : null
+after(() => importDir && rmSync(importDir, { recursive: true, force: true }))
+const IMPORT_PW = { 'ACC-ADMIN': 'Import-Admin-Pass-2026', 'ACC-DRV-01': 'Import-Driver-Pass-2026', 'ACC-RES-402': 'Import-Resident-Pass-2026' }
+async function builtFixture(name) {
+  const path = join(importDir, `${name}.db`)
+  const source = await makeImportFixture(path)
+  return { source, built: buildImport(path, { hashFor: (id) => hashPassword(IMPORT_PW[id]) }) }
+}
+const tableCounts = async (db, tables) => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, Number((await db.get(`SELECT count(*) AS n FROM public."${t}"`)).n)])))
+
+test('import tool: one transaction, verified before COMMIT; the server then starts on the imported data', { skip }, async () => {
+  const { built } = await builtFixture('import-ok')
+  const { url, db } = await migrated()
+  let srv
+  try {
+    const { inserted } = await executeImport(db, built, { passwords: IMPORT_PW })
+    assert.deepEqual(inserted, built.report.target, 'inserted = planned, per table')
+    assert.deepEqual(await checkTarget(db, built, { passwords: IMPORT_PW }), [], 'every value, relationship and password checks out')
+    const meta = (await db.all('SELECT key FROM meta ORDER BY key')).map((r) => r.key)
+    assert.deepEqual(meta, ['admin_photo', 'data_version', 'saved_at', 'seeded_at'], 'meta: 4 keys; token_secret and active_run_id not imported')
+    assert.deepEqual(await db.all("SELECT key FROM settings WHERE key IN ('barangayName', 'officePhone')"), [])
+    assert.deepEqual(await tableCounts(db, ['collection_runs', 'collection_records', 'location_history', 'notifications']), { collection_runs: 0, collection_records: 0, location_history: 0, notifications: 0 })
+    const hashesBefore = JSON.stringify(await db.all('SELECT id, password_hash FROM accounts ORDER BY id'))
+    // The real server on the imported database: no re-seeding, private passwords only.
+    deployEnv(url)
+    srv = await serve(await createApi({ db, tickMs: 0 }))
+    assert.equal(await srv.login('admin', 'admin@cleantrack.gov', demoPasswords.admin), undefined, 'the old public password no longer works')
+    const adm = await srv.login('admin', 'admin@cleantrack.gov', IMPORT_PW['ACC-ADMIN'])
+    const drv = await srv.login('driver', 'driver.ortiz@cleantrack.ph', IMPORT_PW['ACC-DRV-01'])
+    const res = await srv.login('resident', '0917 555 0192', IMPORT_PW['ACC-RES-402'])
+    assert.ok(adm && drv && res, 'all three accounts sign in with their new passwords')
+    for (const token of [adm, drv, res]) assert.equal((await srv.call('/state', null, token)).status, 200)
+    const state = (await srv.call('/state', null, adm)).json.data
+    assert.equal(state.trucks.length, built.report.target.trucks)
+    assert.equal(JSON.stringify(await db.all('SELECT id, password_hash FROM accounts ORDER BY id')), hashesBefore, 'no account seeded or changed at startup')
+    assert.equal((await db.get("SELECT count(*) AS n FROM meta WHERE key = 'token_secret'")).n, 0, 'the server keeps using CLEANTRACK_SECRET (no stored secret)')
+  } finally {
+    if (srv) await srv.close()
+    await db.close().catch(() => {})
+  }
+})
+
+test('import tool: a second run is refused and changes nothing', { skip }, async () => {
+  const { built } = await builtFixture('import-twice')
+  const { db } = await migrated()
+  try {
+    await executeImport(db, built, { passwords: IMPORT_PW })
+    const before = await tableCounts(db, built.tables.map((t) => t.table))
+    const err = await executeImport(db, built, { passwords: IMPORT_PW }).catch((e) => e)
+    assert.ok(err instanceof ImportRefused)
+    assert.match(err.message, /already has CleanTrack data/)
+    assert.deepEqual(await tableCounts(db, built.tables.map((t) => t.table)), before)
+  } finally {
+    await db.close()
+  }
+})
+
+test('import tool: any failure rolls back everything (verification failure, database error)', { skip }, async () => {
+  const { built } = await builtFixture('import-fail')
+  const { db } = await migrated()
+  const tables = built.tables.map((t) => t.table)
+  const empty = Object.fromEntries(tables.map((t) => [t, 0]))
+  try {
+    // A password that does not match the planned hash: checks fail before COMMIT.
+    const wrong = await executeImport(db, built, { passwords: { ...IMPORT_PW, 'ACC-ADMIN': 'Not-The-Planned-Pass-1' } }).catch((e) => e)
+    assert.ok(wrong instanceof ImportRefused)
+    assert.match(wrong.message, /ACC-ADMIN: the new password does not verify.*rolled back/)
+    assert.deepEqual(await tableCounts(db, tables), empty, 'nothing kept')
+    // A database error halfway (a duplicate primary key in the last planned rows).
+    const trucks = built.tables.find((t) => t.table === 'trucks')
+    const broken = { ...built, tables: built.tables.map((t) => (t.table === 'trucks' ? { ...t, rows: [...trucks.rows, trucks.rows[0]] } : t)) }
+    const dup = await executeImport(db, broken, { passwords: IMPORT_PW }).catch((e) => e)
+    assert.equal(dup.code, SQLSTATE.UNIQUE)
+    assert.deepEqual(await tableCounts(db, tables), empty, 'nothing kept')
+    // After both failures the import can still run.
+    await executeImport(db, built, { passwords: IMPORT_PW })
+    assert.equal((await db.get('SELECT count(*) AS n FROM accounts')).n, 3)
+  } finally {
+    await db.close()
   }
 })
 

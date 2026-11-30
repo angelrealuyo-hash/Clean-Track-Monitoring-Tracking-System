@@ -1,6 +1,10 @@
 // Copies every CleanTrack record from the SQLite database into a SQL file for
 // Supabase PostgreSQL (schema: supabase/migrations/*_cleantrack_schema.sql).
 //
+// NOT for the Supabase project: it copies EVERY table, including
+// meta.token_secret and the public-demo-password hashes. The approved import
+// is scripts/import-sqlite-to-supabase.mjs (see docs/SUPABASE.md).
+//
 //   node scripts/export-sqlite-to-postgres.mjs <sqlite file> <output .sql>
 //
 // Safety:
