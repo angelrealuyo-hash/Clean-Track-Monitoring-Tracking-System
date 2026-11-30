@@ -12,6 +12,7 @@ import { useData } from '../../store/dataContext.js'
 import { useToast } from '../../components/toast/toastContext.js'
 import { defaultSettings } from '../../store/initialData.js'
 import { parseCoordinate } from '../../data/mapCenter.js'
+import { checkTextSettings, textSetting } from '../settingsForm.js'
 import '../components/AdminPage.css'
 import './SettingsPage.css'
 
@@ -78,11 +79,8 @@ export default function SettingsPage() {
     setDraft((d) => ({ ...d, [key]: cast(e.target.type === 'checkbox' ? e.target.checked : e.target.value) }))
 
   function save() {
-    const errs = {}
-    const name = draft.barangayName.trim()
-    if (name && name.length < 3) errs.barangayName = 'Use at least 3 characters, or leave it empty.'
-    const phone = (draft.officePhone ?? '').trim()
-    if (phone && !/^\+?[\d\s()-]{7,20}$/.test(phone)) errs.officePhone = 'Use digits, spaces, ( ) - and + only, e.g. (02) 8123 4567.'
+    // Barangay Name / Office Phone may be missing or null in the database: never assumed to be text.
+    const { patch: text, errors: errs } = checkTextSettings(draft, data.settings)
     const lat = parseCoordinate(center.lat, 90)
     const lng = parseCoordinate(center.lng, 180)
     const centerEmpty = !center.lat.trim() && !center.lng.trim()
@@ -93,7 +91,11 @@ export default function SettingsPage() {
       return
     }
     const mapCenter = centerEmpty ? null : [Number(lat.toFixed(6)), Number(lng.toFixed(6))]
-    const clean = { ...draft, barangayName: draft.barangayName.trim(), officePhone: phone, mapCenter }
+    // An unset text setting left empty stays unset (nothing is written for it).
+    const clean = { ...draft, mapCenter }
+    delete clean.barangayName
+    delete clean.officePhone
+    Object.assign(clean, text)
     dispatch({ type: 'settings/update', payload: clean }).then((res) => {
       if (!res.ok) return
       setDraft(clean)
@@ -182,7 +184,7 @@ export default function SettingsPage() {
         <Field label="Barangay Name (optional)" htmlFor="st-name" error={errors.barangayName} hint="Leave empty to show no barangay name in the apps.">
           <div className="ct-input-group">
             <Building2 size={16} />
-            <input id="st-name" value={draft.barangayName} onChange={set('barangayName')} aria-invalid={!!errors.barangayName} />
+            <input id="st-name" value={textSetting(draft.barangayName)} onChange={set('barangayName')} aria-invalid={!!errors.barangayName} />
           </div>
         </Field>
         <Field
@@ -198,7 +200,7 @@ export default function SettingsPage() {
               type="tel"
               inputMode="tel"
               placeholder="Not set"
-              value={draft.officePhone ?? ''}
+              value={textSetting(draft.officePhone)}
               onChange={set('officePhone')}
               aria-invalid={!!errors.officePhone}
             />

@@ -91,5 +91,32 @@ Done in S1 (code and local tests); no server is connected to Supabase yet. With 
 goes back to SQLite, whose file is not changed by PostgreSQL use.
 
 - Tests: `npm test` (SQLite, as before) and `npm run test:pg` (a throwaway local PostgreSQL in Docker, removed
-  afterwards; refuses any non-local database).
+  afterwards; refuses any non-local database). `PG_TEST_IMAGE=postgres:17-alpine npm run test:pg` tests the same major
+  version as Supabase.
 - One server instance only: live updates (`/api/events`) and the action queue are inside the server process.
+
+### Configuration: SQLite mode and Supabase mode
+
+The Admin, Driver and Resident apps always call the same backend API (`/api`); only the server talks to the
+database. Which database it uses depends **only** on `DATABASE_URL` in the server process's environment.
+
+| | SQLite mode (default) | Supabase mode |
+|---|---|---|
+| Selected when | `DATABASE_URL` is not set | `DATABASE_URL` is set |
+| Database | `server/data/cleantrack.db` (or `DB_PATH`); local SQLite migrations run on open | Supabase PostgreSQL; schema deployed only by Supabase; the server checks the migration history and refuses to start on any mismatch (it never applies migrations) |
+| Used by | `npm run dev`, `npm test`, local development | the shared demo deployment, after the approved data import |
+| Sign-in secret | `CLEANTRACK_SECRET`, or one stored in the local database | `CLEANTRACK_SECRET` required (32+ random characters) |
+| Accounts | demo accounts with the public demo passwords (development only) | private passwords only (12+ characters, never a public demo password: the server refuses to start otherwise); no password-free demo sign-in |
+| Empty database | seeded with demo data | seeded only with `CLEANTRACK_ADMIN_PASSWORD` set; **do not start a server against the empty Supabase database before the approved import** (it would seed its own data and the import would then refuse) |
+
+Rules for Supabase mode:
+- Keep `DATABASE_URL` (and `CLEANTRACK_SECRET`) in the git-ignored `.env.supabase` (readable by you only), never in
+  `.env`, `VITE_*` variables, frontend code or commits. `npm run dev` and `npm start` read only `.env`, so they never
+  switch to Supabase by themselves. Never `export DATABASE_URL` in a terminal.
+- Use the Session pooler connection string with `sslmode=verify-full&sslrootcert=<path to the Supabase CA file>`:
+  without `sslmode` the connection would not be encrypted.
+- Start it explicitly, only after the approved import: `npm run build`, then
+  `node --env-file=.env.supabase server/index.js` (Node does not override variables already set in the shell).
+- Check first with `node --env-file=.env.supabase scripts/db-status.mjs` (read-only): it must say "Up to date".
+- The server connects as the database owner; the browser roles (`anon`, `authenticated`) hold no privileges and
+  RLS is on with no policies. No Supabase API key is used anywhere.

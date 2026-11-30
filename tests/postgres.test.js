@@ -28,6 +28,9 @@ if (BASE_URL) {
   if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(u.hostname) || /supabase/i.test(BASE_URL)) throw new Error('Refused: PostgreSQL tests only run against a local database.')
 }
 
+// A Wednesday morning in Manila: a collection day of the seeded demo route (Mon/Wed/Fri),
+// so tests that start a trip pass on any calendar day (the server allows trips only on collection days).
+const COLLECTION_DAY = new Date('2026-10-28T09:00:00+08:00')
 const SECRET = randomBytes(32).toString('hex')
 const ADMIN_PW = 'Private-Admin-Pass-2026'
 const DRIVER_PW = 'Private-Driver-Pass-2026'
@@ -522,7 +525,8 @@ test('security migration fails closed: if a browser-role grant would remain, it 
   }
 })
 
-test('server as a non-superuser owner after the security migration: seed, sign-in, actions, photos, crew limit, restart', { skip }, async () => {
+test('server as a non-superuser owner after the security migration: seed, sign-in, actions, photos, crew limit, restart', { skip }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: COLLECTION_DAY }) // drivers start trips only on collection days
   const { ownerUrl, db, su } = await supabaseLikeDatabase()
   deployEnv(ownerUrl)
   let srv = await serve(await createApi({ db, tickMs: 0 }))
@@ -679,7 +683,8 @@ test('the same data loads identically from SQLite and PostgreSQL (types, order, 
 
 // ---------- The whole server on PostgreSQL ----------
 
-test('server on PostgreSQL: secure seed, sign-in, actions, photos, restart', { skip }, async () => {
+test('server on PostgreSQL: secure seed, sign-in, actions, photos, restart', { skip }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: COLLECTION_DAY }) // drivers start trips only on collection days
   const { url, db } = await migrated()
   deployEnv(url)
   let srv = await serve(await createApi({ db, tickMs: 0 }))
@@ -718,6 +723,28 @@ test('server on PostgreSQL: secure seed, sign-in, actions, photos, restart', { s
     assert.equal((await srv.call('/state', null, adm2)).json.data.runs[0].results[stop.id].status, 'collected')
   } finally {
     await srv.close()
+    await db.close().catch(() => {})
+  }
+})
+
+test('server on PostgreSQL: without barangayName/officePhone settings (planned import) the apps load and settings save; nothing is invented', { skip }, async () => {
+  const { url, db } = await migrated()
+  deployEnv(url)
+  await (await createApi({ db, tickMs: 0 })).close() // secure seed
+  await db.run("DELETE FROM settings WHERE key IN ('barangayName', 'officePhone')")
+  const db2 = await openPostgres({ connectionString: url })
+  const srv = await serve(await createApi({ db: db2, tickMs: 0 }))
+  try {
+    const adm = await srv.login('admin', 'admin@cleantrack.gov', ADMIN_PW)
+    const drv = await srv.login('driver', 'driver.ortiz@cleantrack.ph', DRIVER_PW)
+    const res = await srv.login('resident', '0917 555 0192', RESIDENT_PW)
+    for (const token of [adm, drv, res]) assert.equal((await srv.call('/state', null, token)).status, 200)
+    assert.equal((await srv.call('/state', null, adm)).json.data.settings.barangayName, undefined)
+    assert.equal((await srv.act(adm, 'settings/update', { completionTarget: 80 })).status, 200)
+    assert.deepEqual(await db.all("SELECT key FROM settings WHERE key IN ('barangayName', 'officePhone')"), [], 'no artificial setting written')
+  } finally {
+    await srv.close()
+    await db2.close().catch(() => {})
     await db.close().catch(() => {})
   }
 })
