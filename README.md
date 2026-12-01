@@ -322,5 +322,5 @@ saved schedule to Monday/Wednesday/Friday).
   plain addresses (letters, digits, `._%+-`), which avoids those cases; upgrade when convenient.
 - Single server process with SQLite: right for one barangay, not for city-wide use.
 - No audit log of administrative actions yet (a design is in `docs/SYSTEM-OVERVIEW.md`).
-- Deferred: the Supabase sign-in check with the new passwords (Phase 5.2 Step D), the Supabase admin password
-  change, and email sending. Full list: `docs/SYSTEM-OVERVIEW.md` section 9.
+- Pending: the Supabase sign-in check with the three accounts' passwords (run by the owner: Phase 6 public checks
+  passed live). Deferred: the Supabase admin password change and email sending. Full list: `docs/SYSTEM-OVERVIEW.md` section 9.
