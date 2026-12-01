@@ -28,6 +28,16 @@ import { scrub } from './logSafe.js'
 export const POSTGRES_MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'supabase', 'migrations')
 // Any fixed number: the key of CleanTrack's write lock (pg_advisory_xact_lock).
 export const WRITE_LOCK_KEY = 762_201_126
+// Another fixed number: held (session-level) by the one running CleanTrack server
+// for its whole life, so a second server on the same database refuses to start.
+export const INSTANCE_LOCK_KEY = 762_201_127
+
+export class InstanceLockError extends Error {
+  constructor() {
+    super('Another CleanTrack server is already running on this PostgreSQL database. Stop it first: only one server may use a database (each runs the background job and live updates).')
+    this.name = 'InstanceLockError'
+  }
+}
 
 const INT8_OID = 20
 
@@ -271,7 +281,38 @@ class PostgresAdapter {
     }
   }
 
+  #instanceClient = null
+
+  /**
+   * Takes the one-server lock on a dedicated connection and keeps it until
+   * close(). Throws InstanceLockError when another server holds it. Writes nothing;
+   * the lock ends by itself if this process stops or its connection drops.
+   */
+  async holdInstanceLock() {
+    if (this.#instanceClient) return
+    const client = await this.#pool.connect()
+    client.on('error', (err) => console.error(`[CleanTrack] The one-server lock connection was lost (${err.code ?? 'unknown'}).`))
+    let ok = false
+    try {
+      ok = (await client.query('SELECT pg_try_advisory_lock($1) AS ok', [INSTANCE_LOCK_KEY])).rows[0].ok === true
+    } catch (err) {
+      client.release(true)
+      throw postgresError(err)
+    }
+    if (!ok) {
+      client.release()
+      throw new InstanceLockError()
+    }
+    this.#instanceClient = client
+  }
+
   async close() {
+    if (this.#instanceClient) {
+      const client = this.#instanceClient
+      this.#instanceClient = null
+      await client.query('SELECT pg_advisory_unlock($1)', [INSTANCE_LOCK_KEY]).catch(() => {})
+      client.release(true) // never reuse the lock's connection
+    }
     if (this.#ownPool) await this.#pool.end()
   }
 }
