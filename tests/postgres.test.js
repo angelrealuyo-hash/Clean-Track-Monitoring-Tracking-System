@@ -1032,3 +1032,37 @@ test('six-route demo on a disposable PostgreSQL: same layout as SQLite, kept aft
     await db2?.close().catch(() => {})
   }
 })
+
+// ---------- Phase 6: one server per database ----------
+
+test('one server per PostgreSQL database: a second server refuses to start; the lock ends with the first server', { skip }, async () => {
+  const { url, db } = await migrated()
+  await db.close()
+  deployEnv(url)
+  const { describeError } = await import('../server/logSafe.js')
+  const first = await createApi({ tickMs: 0 }) // opens the database itself, like npm start
+  let third
+  try {
+    const err = await createApi({ tickMs: 0 }).then(
+      (api) => (api.close(), null),
+      (e) => e,
+    )
+    assert.ok(err, 'the second server was refused')
+    assert.equal(err.name, 'InstanceLockError')
+    assert.match(describeError(err, { stack: false }), /Another CleanTrack server is already running/)
+    assert.ok(!describeError(err, { stack: false }).includes(url), 'no connection string in the message')
+    // The first server still works after the refused attempt.
+    assert.equal(first.service.state.trucks.length > 0, true)
+    // A server given its own adapter (tests, tools) does not take the lock.
+    const extra = await openPostgres({ connectionString: url })
+    const tool = await createApi({ db: extra, tickMs: 0 })
+    await tool.close()
+    await extra.close()
+    await first.close()
+    third = await createApi({ tickMs: 0 })
+    assert.ok(third, 'after the first server stops, a new one starts')
+  } finally {
+    await first.close().catch(() => {})
+    await third?.close().catch(() => {})
+  }
+})

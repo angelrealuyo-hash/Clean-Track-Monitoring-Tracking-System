@@ -104,7 +104,11 @@ goes back to SQLite, whose file is not changed by PostgreSQL use.
 - Tests: `npm test` (SQLite, as before) and `npm run test:pg` (a throwaway local PostgreSQL in Docker, removed
   afterwards; refuses any non-local database). `PG_TEST_IMAGE=postgres:17-alpine npm run test:pg` tests the same major
   version as Supabase.
-- One server instance only: live updates (`/api/events`) and the action queue are inside the server process.
+- One server instance only: live updates (`/api/events`), the action queue and the background job are inside the server
+  process. On PostgreSQL this is enforced: a server that opens the database itself (`npm start`, `npm run dev`) holds a
+  session advisory lock for its whole life, and a second server refuses to start ("Another CleanTrack server is already
+  running on this PostgreSQL database"). The lock writes nothing and ends by itself when the server stops or its
+  connection drops. Read-only tools (`db:status`, fingerprints) do not take it.
 
 ### Configuration: SQLite mode and Supabase mode
 

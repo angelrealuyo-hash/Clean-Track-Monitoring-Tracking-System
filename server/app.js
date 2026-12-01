@@ -55,6 +55,9 @@ export async function createApi({ db, tickMs = 15_000, limiter = createLoginLimi
   db ??= await openConfiguredDatabase()
   let service, secret
   try {
+    // One server per PostgreSQL database (npm start / npm run dev open it here):
+    // a second one refuses to start instead of running a second background job.
+    if (ownsDb && db.holdInstanceLock) await db.holdInstanceLock()
     // Production, PostgreSQL and demo mode refuse to start without a strong
     // CLEANTRACK_SECRET (server/security.js), checked before anything is written.
     secret = await resolveSecret(db)

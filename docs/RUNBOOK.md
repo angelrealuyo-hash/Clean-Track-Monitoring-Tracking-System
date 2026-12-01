@@ -9,7 +9,8 @@ works see [SYSTEM-OVERVIEW.md](SYSTEM-OVERVIEW.md).
 > **One database, one server.** Never run two CleanTrack servers (for example `npm run dev` and `npm start`)
 > against the same database at the same time, and never point a local test server at Supabase unless that exact
 > run was approved. Each server runs its own background job (reminders, Pick Up Checks, simulated GPS log points,
-> emails), so two servers means two writers.
+> emails), so two servers means two writers. On Supabase/PostgreSQL a second server now **refuses to start**
+> (one-server lock); on local SQLite you must still take care yourself.
 
 How CleanTrack chooses its database:
 

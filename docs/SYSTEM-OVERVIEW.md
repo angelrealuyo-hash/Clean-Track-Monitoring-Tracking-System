@@ -51,7 +51,8 @@ a demo database are demo activity, not barangay operations.
 - **Role-filtered data.** `src/store/view.js` builds each user's snapshot: residents get only their own profile,
   reports, feedback and messages; drivers get their own truck; no password hashes are ever sent.
 - **One writer at a time.** `service.js` runs actions in a queue, saves only changed tables in one transaction, and
-  refuses a save if another server changed the data first (HTTP 409).
+  refuses a save if another server changed the data first (HTTP 409). On PostgreSQL only one server can run per
+  database: the running server holds a session advisory lock and a second one refuses to start.
 - **Background job** (every 15 s; `CLEANTRACK_TICK_MS`, `0` = off): pickup reminders, Pick Up Checks,
   "truck is coming" alerts and simulated GPS log points (only for routes with schedules / a running simulation),
   and the email queue (only with SMTP). Cleared on shutdown; never started twice by one server.
@@ -122,6 +123,7 @@ schedule per day, one open trip per truck, unique account email/phone per role.
 | CSRF / CORS | Bearer tokens (not cookies), so CSRF does not apply; no CORS headers, so other sites cannot read the API |
 | Headers | `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`; API also `X-Frame-Options: DENY`; `x-powered-by` off |
 | Errors and logs | clients get generic messages; logs keep error codes/names only, never values, passwords, tokens or connection strings (`server/logSafe.js`) |
+| Single server | on PostgreSQL a second server refuses to start (session advisory lock held by the running server); `CLEANTRACK_TICK_MS=0` turns the background job off for supervised checks |
 | Demo features | password-free demo sign-in only in local development with an explicit setting; Demo Reset only on a marked SQLite demo copy, never with any PostgreSQL setting present |
 
 ## 8. Audit trail (not implemented yet: design)
@@ -158,7 +160,7 @@ migration files, a disposable-database test (`npm run test:pg`), then deploy wit
 
 | Item | Status |
 |---|---|
-| Phase 5.2 Step D: signing in to the actual Supabase data with the three new passwords | **Deferred by the owner** (not done) |
+| Signing in to Supabase with the three accounts' passwords (Phase 5.2 Step D / 6.2) | Public checks passed live (Phase 6); the account check needs the owner to type the passwords: `bash server/data/phase6/phase6-signin.sh` |
 | Changing the Supabase admin password | **Deferred** |
 | Email notifications (SMTP) | **Deferred**; emails are logged as "not configured" |
 | Real vehicle GPS | **Not implemented**; GPS is simulated |
@@ -166,10 +168,12 @@ migration files, a disposable-database test (`npm run test:pg`), then deploy wit
 | Supabase data assignments (TRK-02 has no route; RT-09 has no truck) | Left as imported; not changed automatically |
 | Audit log | Designed (section 8), not implemented |
 | Content-Security-Policy and page framing protection | Add at the hosting proxy for a public deployment (map tiles need an allowance) |
-| Sign-in/sign-up limits are per server process and reset on restart | Acceptable for one server; use a shared store if several servers run |
+| Sign-in/sign-up limits are per server process and reset on restart | Acceptable: only one server runs per database |
+| Sign-out is device-side only: a copied token stays valid until it expires (7 days) or the password changes | Server-side revocation needs a token deny-list table (a migration; not added) |
+| Live write workflows cannot be tested on the imported Supabase data without changing imported rows (every save updates `meta`) | Write workflows are verified on disposable PostgreSQL and the browser test |
 | SSE uses the token in the URL (`/api/events?token=`) | Same-origin only; do not log full request URLs at a proxy |
 | `nodemailer` 10.1.0 (advisories fixed in 10.1.4+) | Mitigated by strict address validation; upgrade when email is enabled |
-| One server process per database | By design for one barangay |
+| One server process per database | Enforced on PostgreSQL (one-server lock); on SQLite by convention |
 
 ## 10. Defense summary (talking points)
 
