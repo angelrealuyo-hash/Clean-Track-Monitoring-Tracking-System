@@ -11,6 +11,38 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { pickupCancelledBy } from '../../src/resident/data/phHolidays.js'
 
+// Optional, for running on a non-collection day: CLEANTRACK_E2E_SHIFT_DAYS=1..6
+// moves the clock forward by whole days in this process (which also hosts the
+// API) and in the browser, e.g. Tuesday + 1 = Wednesday. Off by default; the
+// time of day and the passing of time stay real. Only this test is affected.
+const SHIFT_DAYS = Number(process.env.CLEANTRACK_E2E_SHIFT_DAYS ?? 0)
+if (!Number.isInteger(SHIFT_DAYS) || SHIFT_DAYS < 0 || SHIFT_DAYS > 6) {
+  console.log('CLEANTRACK_E2E_SHIFT_DAYS must be a whole number from 0 to 6.')
+  process.exit(1)
+}
+// Installs a Date that runs `ms` ahead (serialised into the browser as well).
+function shiftClock(ms) {
+  const Real = Date
+  class ShiftedDate extends Real {
+    constructor(...args) {
+      if (args.length) super(...args)
+      else super(Real.now() + ms)
+    }
+    static now() {
+      return Real.now() + ms
+    }
+    static [Symbol.hasInstance](x) {
+      return x instanceof Real
+    }
+  }
+  globalThis.Date = ShiftedDate
+}
+const SHIFT_MS = SHIFT_DAYS * 86_400_000
+if (SHIFT_MS) {
+  shiftClock(SHIFT_MS)
+  console.log(`Note: the clock is shifted ${SHIFT_DAYS} day(s) ahead for this test (CLEANTRACK_E2E_SHIFT_DAYS).`)
+}
+
 // The full workflow drives a real route, which only runs on collection days.
 // CleanTrack uses Philippine time (Asia/Manila), whatever this machine's zone is.
 const manilaWeekday = () => new Date().toLocaleDateString('en-US', { weekday: 'long', timeZone: 'Asia/Manila' })
@@ -18,7 +50,7 @@ const manilaToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'As
 const manilaHour = () => Number(new Date().toLocaleString('en-US', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Manila' }))
 if (!['Monday', 'Wednesday', 'Friday'].includes(manilaWeekday())) {
   console.log('This browser test needs a collection day (Monday, Wednesday or Friday): regular routes are refused on other days.')
-  console.log('The unit/API tests (npm test) run on any day.')
+  console.log('The unit/API tests (npm test) run on any day. To run it today anyway, set CLEANTRACK_E2E_SHIFT_DAYS (e.g. 1 on a Tuesday).')
   process.exit(1)
 }
 // Official Philippine holidays cancel the pickup (the app's own calendar,
@@ -73,6 +105,7 @@ const serverState = async () => {
 
 const browser = await chromium.launch()
 const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } })
+if (SHIFT_MS) await ctx.addInitScript(shiftClock, SHIFT_MS)
 const watch = (pg) => {
   pg.on('pageerror', (e) => errors.push(e.message))
   pg.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
@@ -637,7 +670,7 @@ try {
       check('R5b Completed check stays closed after reload', (await n.locator('.res-feedback.is-closed').count()) === 1)
       await n.goto(`${B}/resident/schedule`)
       await n.locator('.res-cal').waitFor()
-      check('R6 Calendar: check icon today; no X on future days', (await seen(n.locator('.res-cal__day.is-today.is-done'))) && (await n.evaluate((today) => [...document.querySelectorAll('.res-cal__day.is-missed')].every((b) => !b.getAttribute('aria-label').includes('(today)') && b.compareDocumentPosition(document.querySelector('.res-cal__day.is-today')) & Node.DOCUMENT_POSITION_FOLLOWING), null)))
+      check('R6 Calendar: check icon today; no X on future days', (await seen(n.locator('.res-cal__day.is-today.is-done'))) && (await n.evaluate(() => [...document.querySelectorAll('.res-cal__day.is-missed')].every((b) => !b.getAttribute('aria-label').includes('(today)') && b.compareDocumentPosition(document.querySelector('.res-cal__day.is-today')) & Node.DOCUMENT_POSITION_FOLLOWING))))
       await n.goto(`${B}/resident`)
       await n.locator('.res-feedback').waitFor()
       check('R5 Reload: no confetti replay, no duplicate', (await n.locator('.ct-celebrate').count()) === 0 && (await serverState()).collectionFeedback.filter((f) => f.residentName === 'Pedro Santos').length === 1)
@@ -763,6 +796,7 @@ try {
     check('F0 Home asks a resident without a route to choose one', await seen(r.getByText('Choose your collection route')))
     await r.goto(`${B}/resident/profile`)
     await r.locator('#pf-route').selectOption({ label: 'E2E Route Two' })
+    check('F0b No purok warning for a route without pickup points yet (nothing to compare)', (await r.locator('.res-route-warning').count()) === 0)
     await r.getByRole('button', { name: 'Save Route' }).click()
     await r.getByText('Collection route saved').waitFor({ timeout: 8000 }).catch(() => {})
     check('F1 Resident chooses their collection route (saved)', (await maria()).routeId === (await rt()).id)

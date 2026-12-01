@@ -124,7 +124,7 @@ const profilePhoto = (v, current) => {
   return photo(v)
 }
 
-const ROLE_ACTIONS = {
+export const ROLE_ACTIONS = {
   admin: new Set([
     'truck/add', 'truck/update', 'truck/delete', 'truck/setService', 'truck/assignRoute', 'truck/assignDriver', 'truck/logMaintenance',
     'driver/add', 'driver/update', 'driver/delete',

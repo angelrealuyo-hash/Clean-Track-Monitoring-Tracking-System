@@ -134,5 +134,10 @@ Rules for Supabase mode:
 - Start it explicitly, only after the approved import: `npm run build`, then
   `node --env-file=.env.supabase server/index.js` (Node does not override variables already set in the shell).
 - Check first with `node --env-file=.env.supabase scripts/db-status.mjs` (read-only): it must say "Up to date".
+- Every server runs a background job (every 15 s) that can write automatic messages, simulated GPS points and email
+  log entries. For a supervised check that must not write anything automatically, add `CLEANTRACK_TICK_MS=0` (the
+  server prints "background job OFF"). This does not stop app users from making changes, so keep the port private
+  and no browser open during such a check. With the data as imported (no route schedules, all trucks idle, no
+  SMTP), the job has nothing to write even when it runs.
 - The server connects as the database owner; the browser roles (`anon`, `authenticated`) hold no privileges and
   RLS is on with no policies. No Supabase API key is used anywhere.

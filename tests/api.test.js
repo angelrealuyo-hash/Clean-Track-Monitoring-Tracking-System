@@ -6,7 +6,7 @@ import { openDatabase } from '../server/db.js'
 import { createApi } from '../server/app.js'
 
 // Pin the clock to a Wednesday (an official collection day).
-mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00') })
+mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00+08:00') })
 
 let server, base, api
 before(async () => {
