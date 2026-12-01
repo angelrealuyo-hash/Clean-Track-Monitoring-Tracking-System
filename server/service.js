@@ -17,6 +17,7 @@ import { activeRunIdOf, collectionsOn, primaryTruckId, residentRouteId, routeOfT
 import { pickupCancelledBy } from '../src/resident/data/phHolidays.js'
 import { storeActionImage, removeUnusedImages } from './uploads.js'
 import { demoUsers } from '../src/data/users.js'
+import { barangay } from '../src/data/barangay.js'
 import { demoPasswords } from './demoAccounts.js'
 import { isProduction, passwordProblem, strictCredentials } from './security.js'
 import { credentialProblem } from './credentials.js'
@@ -286,7 +287,8 @@ export async function createService(db) {
     if (e && !SAFE_EMAIL.test(e)) throw new HttpError(400, 'Check the email, or leave it empty.')
     const s = String(street ?? '').trim()
     if (s.length < 3 || s.length > 100) throw new HttpError(400, 'Enter your house number and street.')
-    if (!state.route || !(purok && /^Purok \d+$/.test(purok))) throw new HttpError(400, 'Choose your purok.')
+    // The same purok list as Profile → Edit (resident/update), so a new account can always be edited later.
+    if (!barangay.puroks.includes(purok)) throw new HttpError(400, 'Choose your purok.')
     if (String(password ?? '').length < 6) throw new HttpError(400, 'Use at least 6 characters for the password.')
     if (passwordProblem(String(password))) throw new HttpError(400, passwordProblem(String(password)))
     if (await findAccount(db, 'resident', p)) throw new HttpError(409, 'This number already has an account. Sign in instead.')

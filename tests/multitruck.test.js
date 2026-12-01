@@ -17,7 +17,7 @@ import { viewFor } from '../src/store/view.js'
 import { truckForPurok, withoutLegacy } from '../src/store/fleet.js'
 
 // A Wednesday (an official collection day), 09:00.
-mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00') })
+mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00+08:00') })
 
 const dir = mkdtempSync(join(tmpdir(), 'cleantrack-fleet-'))
 const dbPath = join(dir, 'test.db')

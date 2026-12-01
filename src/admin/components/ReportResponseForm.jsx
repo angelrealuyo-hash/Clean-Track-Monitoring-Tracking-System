@@ -27,7 +27,7 @@ export default function ReportResponseForm({ report, onSave }) {
           id="rep-response"
           className="ct-input"
           maxLength={400}
-          placeholder="e.g. Driver will return to collect the bin by 11:30 AM."
+          placeholder="e.g. Driver will return to collect the bags by 11:30 AM."
           value={response}
           onChange={(e) => setResponse(e.target.value)}
           aria-invalid={!!error}

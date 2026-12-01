@@ -6,6 +6,9 @@
 //   npm run demo:setup -- --replace       replace an existing demo copy
 //   npm run demo:setup -- --save-baseline make the demo copy's CURRENT data the new
 //                                         starting point that Demo Reset returns to
+//   npm run demo:setup -- --six-routes    make a NEW demo copy with the six-route demo layout
+//                                         (server/demoSixRoutes.js) instead of copying the main
+//                                         database; add --replace to replace an existing copy
 //   npm run dev:demo                      run the app on the demo copy (Demo Reset on)
 //
 // The main database (server/data/cleantrack.db, or DB_PATH) is only READ.
@@ -15,7 +18,9 @@
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { DEFAULT_DB_PATH } from '../server/db.js'
+import { DEFAULT_DB_PATH, openDatabase } from '../server/db.js'
+import { createService } from '../server/service.js'
+import { applySixRouteDemo } from '../server/demoSixRoutes.js'
 import { ACTIVITY_TABLES, BASELINE_MARK, DEMO_BASELINE_PATH, DEMO_DB_PATH, DEMO_DIR, DEMO_MARK } from '../server/demoReset.js'
 
 const args = new Set(process.argv.slice(2))
@@ -48,6 +53,36 @@ function saveBaseline() {
 
 if (args.has('--save-baseline')) {
   saveBaseline()
+  process.exit(0)
+}
+
+// --six-routes: a new SQLite demo database seeded like any new development
+// database (accounts as in README "Demo accounts"; in CLEANTRACK_DEMO_MODE the
+// admin password comes from CLEANTRACK_ADMIN_PASSWORD), then the six-route demo
+// layout applied through the normal admin actions. The main database is not read.
+if (args.has('--six-routes')) {
+  if (existsSync(DEMO_DB_PATH) && !args.has('--replace')) fail(`a demo copy already exists (${DEMO_DB_PATH}). Use --replace to make a new one.`)
+  mkdirSync(DEMO_DIR, { recursive: true })
+  for (const ext of ['', '-wal', '-shm']) rmSync(DEMO_DB_PATH + ext, { force: true })
+  const db = openDatabase(DEMO_DB_PATH)
+  try {
+    const service = await createService(db)
+    const counts = await applySixRouteDemo(service, { dialect: db.dialect })
+    await service.idle()
+    console.log(`Six-route demo built: ${counts.routes} routes, ${counts.trucks} trucks, ${counts.schedules} schedules (demo data; see server/demoSixRoutes.js)`)
+  } catch (err) {
+    await db.close()
+    for (const ext of ['', '-wal', '-shm']) rmSync(DEMO_DB_PATH + ext, { force: true })
+    fail(err.message)
+  }
+  await db.close()
+  const demo = new DatabaseSync(DEMO_DB_PATH)
+  setMeta(demo, DEMO_MARK, 'true')
+  setMeta(demo, 'demo_created_at', new Date().toISOString())
+  setMeta(demo, 'demo_layout', 'six-routes')
+  demo.close()
+  saveBaseline()
+  console.log('Run the app on it with: npm run dev:demo   (the main database is not used or changed)')
   process.exit(0)
 }
 

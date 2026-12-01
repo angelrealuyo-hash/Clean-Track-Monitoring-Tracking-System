@@ -13,7 +13,7 @@ import { createApi } from '../server/app.js'
 import { loadState } from '../server/repository.js'
 import { capacityOf, hasRoom } from '../src/data/personnel.js'
 
-mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00') })
+mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00+08:00') })
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
 let server, base, api, adm

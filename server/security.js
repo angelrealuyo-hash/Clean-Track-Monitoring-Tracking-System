@@ -81,3 +81,18 @@ export function passwordProblem(password) {
  * PostgreSQL or in demo mode.
  */
 export const demoLoginEnabled = () => !isProduction() && !strictCredentials() && process.env.CLEANTRACK_DEMO_LOGIN === 'true'
+
+// Basic browser protections (no secrets involved).
+// Pages (production server): no MIME sniffing, no referrer sent to map-tile or
+// other sites. Framing of pages is not blocked here, so editor previews keep
+// working; a public deployment should add frame-ancestors / X-Frame-Options at
+// its proxy (see docs/RUNBOOK.md).
+export function pageSecurityHeaders(req, res, next) {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' })
+  next()
+}
+// API responses are never framed or cached by shared caches.
+export function apiSecurityHeaders(req, res, next) {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' })
+  next()
+}

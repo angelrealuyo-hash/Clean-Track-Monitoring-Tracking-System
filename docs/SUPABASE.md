@@ -66,23 +66,34 @@
    "Deploy to production") or the Supabase CLI. Check with `npm run db:status` (read-only) that every migration is
    deployed and no unknown version exists.
 3. Stop the CleanTrack server (`npm run dev` / `npm start`) so no changes happen during the copy.
-4. Back up the SQLite file (copy `server/data/cleantrack.db*` to a safe place).
-5. Export (the SQLite file is opened read-only):
+4. Make and verify a backup snapshot with the reviewed backup procedure; the import reads only that snapshot.
+5. Import with `scripts/import-sqlite-to-supabase.mjs` (approved migration plan, revision 2: 61 of 83 rows; today's
+   test activity, `meta.token_secret`, `meta.active_run_id`, `settings.barangayName` and `settings.officePhone` are
+   not imported; the 3 accounts get new private passwords). It accepts only the approved snapshot (SHA-256 checked),
+   reads a private temporary copy, refuses unless all 28 target tables are empty, imports in **one transaction**,
+   and commits only after checking counts, every value, relationships, `seeded_at` present, `token_secret` absent,
+   no public demo password and each new password. A failed run changes nothing; a second run is refused.
 
    ```bash
-   node scripts/export-sqlite-to-postgres.mjs server/data/cleantrack.db my-data.cleantrack-export.sql
+   # Plan only (no database contacted):
+   node scripts/import-sqlite-to-supabase.mjs --source <snapshot.db>
+   # Import (approved step only). The passwords are typed hidden, exist only inside the ( ) subshell,
+   # and are not stored in the shell history:
+   ( read -rs -p 'New admin password: ' CLEANTRACK_IMPORT_ADMIN_PASSWORD; echo
+     read -rs -p 'New driver password: ' CLEANTRACK_IMPORT_DRIVER_PASSWORD; echo
+     read -rs -p 'New resident password: ' CLEANTRACK_IMPORT_RESIDENT_PASSWORD; echo
+     export CLEANTRACK_IMPORT_ADMIN_PASSWORD CLEANTRACK_IMPORT_DRIVER_PASSWORD CLEANTRACK_IMPORT_RESIDENT_PASSWORD
+     node --env-file=.env.supabase scripts/import-sqlite-to-supabase.mjs --source <snapshot.db> --execute --expect-host <host> )
+   # Check (read-only):
+   node --env-file=.env.supabase scripts/import-sqlite-to-supabase.mjs --source <snapshot.db> --verify --expect-host <host>
    ```
 
-6. Load it with your connection string (Supabase → Project Settings → Database). Everything runs in one
-   transaction; it refuses a database that already has CleanTrack data and rolls back unless every table's row
-   count matches the source:
+   Each password: 12+ characters, not a public demo password, all three different. Nothing writes a file with
+   your data; the tool prints only table names, account ids, counts and the target host.
+6. The SQLite database is unchanged and stays the local development database.
 
-   ```bash
-   psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f my-data.cleantrack-export.sql
-   ```
-
-7. Delete the export file. The SQLite database is unchanged and stays the live database until the server is
-   switched.
+`scripts/export-sqlite-to-postgres.mjs` (the earlier full export to a SQL file) copies **every** table, including
+`meta.token_secret` and the public-demo-password hashes: do not use it for the Supabase project.
 
 ## Switching the server to PostgreSQL
 
@@ -91,5 +102,42 @@ Done in S1 (code and local tests); no server is connected to Supabase yet. With 
 goes back to SQLite, whose file is not changed by PostgreSQL use.
 
 - Tests: `npm test` (SQLite, as before) and `npm run test:pg` (a throwaway local PostgreSQL in Docker, removed
-  afterwards; refuses any non-local database).
+  afterwards; refuses any non-local database). `PG_TEST_IMAGE=postgres:17-alpine npm run test:pg` tests the same major
+  version as Supabase.
 - One server instance only: live updates (`/api/events`) and the action queue are inside the server process.
+
+### Configuration: SQLite mode and Supabase mode
+
+The Admin, Driver and Resident apps always call the same backend API (`/api`); only the server talks to the
+database. Which database it uses depends **only** on `DATABASE_URL` in the server process's environment.
+
+| | SQLite mode (default) | Supabase mode |
+|---|---|---|
+| Selected when | `DATABASE_URL` is not set | `DATABASE_URL` is set |
+| Database | `server/data/cleantrack.db` (or `DB_PATH`); local SQLite migrations run on open | Supabase PostgreSQL; schema deployed only by Supabase; the server checks the migration history and refuses to start on any mismatch (it never applies migrations) |
+| Used by | `npm run dev`, `npm test`, local development | the shared demo deployment, after the approved data import |
+| Sign-in secret | `CLEANTRACK_SECRET`, or one stored in the local database | `CLEANTRACK_SECRET` required (32+ random characters) |
+| Accounts | demo accounts with the public demo passwords (development only) | private passwords only (12+ characters, never a public demo password: the server refuses to start otherwise); no password-free demo sign-in |
+| Empty database | seeded with demo data | seeded only with `CLEANTRACK_ADMIN_PASSWORD` set; **do not start a server against the empty Supabase database before the approved import** (it would seed its own data and the import would then refuse) |
+
+Rules for Supabase mode:
+- Keep `DATABASE_URL` (and `CLEANTRACK_SECRET`) in the git-ignored `.env.supabase` (readable by you only), never in
+  `.env`, `VITE_*` variables, frontend code or commits. `npm run dev` and `npm start` read only `.env`, so they never
+  switch to Supabase by themselves. Never `export DATABASE_URL` in a terminal.
+- Use the Session pooler connection string with `sslmode=verify-full&sslrootcert=<path to the Supabase CA file>`.
+  The server, `db:status` and any tool using the shared adapter **refuse a remote PostgreSQL connection string
+  without `sslmode=verify-full`** (no sslmode, `disable`, `allow`, `prefer`, `require`, `no-verify` and `verify-ca`
+  are all refused, before connecting; the message never shows the connection string). Only local servers
+  (localhost, 127.0.0.1, ::1, Unix sockets) are exempt, for the throwaway test databases. Supabase's dashboard copies
+  connection strings without `sslmode`: add it. As a second layer you can turn on "Enforce SSL on incoming
+  connections" in the Supabase dashboard (Database settings, SSL Configuration).
+- Start it explicitly, only after the approved import: `npm run build`, then
+  `node --env-file=.env.supabase server/index.js` (Node does not override variables already set in the shell).
+- Check first with `node --env-file=.env.supabase scripts/db-status.mjs` (read-only): it must say "Up to date".
+- Every server runs a background job (every 15 s) that can write automatic messages, simulated GPS points and email
+  log entries. For a supervised check that must not write anything automatically, add `CLEANTRACK_TICK_MS=0` (the
+  server prints "background job OFF"). This does not stop app users from making changes, so keep the port private
+  and no browser open during such a check. With the data as imported (no route schedules, all trucks idle, no
+  SMTP), the job has nothing to write even when it runs.
+- The server connects as the database owner; the browser roles (`anon`, `authenticated`) hold no privileges and
+  RLS is on with no policies. No Supabase API key is used anywhere.

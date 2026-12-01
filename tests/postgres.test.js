@@ -20,6 +20,11 @@ import { hashPassword } from '../server/auth.js'
 import { demoPasswords } from '../server/demoAccounts.js'
 import { publicPasswordAccounts, UnsafeCredentialsError } from '../server/credentials.js'
 import { POSTGRES_LOCKED_MESSAGE } from '../server/demoReset.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { buildImport, checkTarget, executeImport, ImportRefused } from '../scripts/import-sqlite-to-supabase.mjs'
+import { makeImportFixture } from './importFixture.js'
+import { applySixRouteDemo } from '../server/demoSixRoutes.js'
 
 const BASE_URL = process.env.CLEANTRACK_TEST_PG_URL
 const skip = BASE_URL ? false : 'PostgreSQL tests run with `npm run test:pg` (local throwaway database)'
@@ -28,6 +33,9 @@ if (BASE_URL) {
   if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(u.hostname) || /supabase/i.test(BASE_URL)) throw new Error('Refused: PostgreSQL tests only run against a local database.')
 }
 
+// A Wednesday morning in Manila: a collection day of the seeded demo route (Mon/Wed/Fri),
+// so tests that start a trip pass on any calendar day (the server allows trips only on collection days).
+const COLLECTION_DAY = new Date('2026-10-28T09:00:00+08:00')
 const SECRET = randomBytes(32).toString('hex')
 const ADMIN_PW = 'Private-Admin-Pass-2026'
 const DRIVER_PW = 'Private-Driver-Pass-2026'
@@ -522,7 +530,8 @@ test('security migration fails closed: if a browser-role grant would remain, it 
   }
 })
 
-test('server as a non-superuser owner after the security migration: seed, sign-in, actions, photos, crew limit, restart', { skip }, async () => {
+test('server as a non-superuser owner after the security migration: seed, sign-in, actions, photos, crew limit, restart', { skip }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: COLLECTION_DAY }) // drivers start trips only on collection days
   const { ownerUrl, db, su } = await supabaseLikeDatabase()
   deployEnv(ownerUrl)
   let srv = await serve(await createApi({ db, tickMs: 0 }))
@@ -558,6 +567,90 @@ test('server as a non-superuser owner after the security migration: seed, sign-i
     await db.close().catch(() => {})
     await db2?.close().catch(() => {}) // createApi closes only databases it opened itself
     await su.close()
+  }
+})
+
+// ---------- Import tool (scripts/import-sqlite-to-supabase.mjs), on a fixture ----------
+
+const importDir = BASE_URL ? mkdtempSync(join(tmpdir(), 'cleantrack-import-pg-')) : null
+after(() => importDir && rmSync(importDir, { recursive: true, force: true }))
+const IMPORT_PW = { 'ACC-ADMIN': 'Import-Admin-Pass-2026', 'ACC-DRV-01': 'Import-Driver-Pass-2026', 'ACC-RES-402': 'Import-Resident-Pass-2026' }
+async function builtFixture(name) {
+  const path = join(importDir, `${name}.db`)
+  const source = await makeImportFixture(path)
+  return { source, built: buildImport(path, { hashFor: (id) => hashPassword(IMPORT_PW[id]) }) }
+}
+const tableCounts = async (db, tables) => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, Number((await db.get(`SELECT count(*) AS n FROM public."${t}"`)).n)])))
+
+test('import tool: one transaction, verified before COMMIT; the server then starts on the imported data', { skip }, async () => {
+  const { built } = await builtFixture('import-ok')
+  const { url, db } = await migrated()
+  let srv
+  try {
+    const { inserted } = await executeImport(db, built, { passwords: IMPORT_PW })
+    assert.deepEqual(inserted, built.report.target, 'inserted = planned, per table')
+    assert.deepEqual(await checkTarget(db, built, { passwords: IMPORT_PW }), [], 'every value, relationship and password checks out')
+    const meta = (await db.all('SELECT key FROM meta ORDER BY key')).map((r) => r.key)
+    assert.deepEqual(meta, ['admin_photo', 'data_version', 'saved_at', 'seeded_at'], 'meta: 4 keys; token_secret and active_run_id not imported')
+    assert.deepEqual(await db.all("SELECT key FROM settings WHERE key IN ('barangayName', 'officePhone')"), [])
+    assert.deepEqual(await tableCounts(db, ['collection_runs', 'collection_records', 'location_history', 'notifications']), { collection_runs: 0, collection_records: 0, location_history: 0, notifications: 0 })
+    const hashesBefore = JSON.stringify(await db.all('SELECT id, password_hash FROM accounts ORDER BY id'))
+    // The real server on the imported database: no re-seeding, private passwords only.
+    deployEnv(url)
+    srv = await serve(await createApi({ db, tickMs: 0 }))
+    assert.equal(await srv.login('admin', 'admin@cleantrack.gov', demoPasswords.admin), undefined, 'the old public password no longer works')
+    const adm = await srv.login('admin', 'admin@cleantrack.gov', IMPORT_PW['ACC-ADMIN'])
+    const drv = await srv.login('driver', 'driver.ortiz@cleantrack.ph', IMPORT_PW['ACC-DRV-01'])
+    const res = await srv.login('resident', '0917 555 0192', IMPORT_PW['ACC-RES-402'])
+    assert.ok(adm && drv && res, 'all three accounts sign in with their new passwords')
+    for (const token of [adm, drv, res]) assert.equal((await srv.call('/state', null, token)).status, 200)
+    const state = (await srv.call('/state', null, adm)).json.data
+    assert.equal(state.trucks.length, built.report.target.trucks)
+    assert.equal(JSON.stringify(await db.all('SELECT id, password_hash FROM accounts ORDER BY id')), hashesBefore, 'no account seeded or changed at startup')
+    assert.equal((await db.get("SELECT count(*) AS n FROM meta WHERE key = 'token_secret'")).n, 0, 'the server keeps using CLEANTRACK_SECRET (no stored secret)')
+  } finally {
+    if (srv) await srv.close()
+    await db.close().catch(() => {})
+  }
+})
+
+test('import tool: a second run is refused and changes nothing', { skip }, async () => {
+  const { built } = await builtFixture('import-twice')
+  const { db } = await migrated()
+  try {
+    await executeImport(db, built, { passwords: IMPORT_PW })
+    const before = await tableCounts(db, built.tables.map((t) => t.table))
+    const err = await executeImport(db, built, { passwords: IMPORT_PW }).catch((e) => e)
+    assert.ok(err instanceof ImportRefused)
+    assert.match(err.message, /already has CleanTrack data/)
+    assert.deepEqual(await tableCounts(db, built.tables.map((t) => t.table)), before)
+  } finally {
+    await db.close()
+  }
+})
+
+test('import tool: any failure rolls back everything (verification failure, database error)', { skip }, async () => {
+  const { built } = await builtFixture('import-fail')
+  const { db } = await migrated()
+  const tables = built.tables.map((t) => t.table)
+  const empty = Object.fromEntries(tables.map((t) => [t, 0]))
+  try {
+    // A password that does not match the planned hash: checks fail before COMMIT.
+    const wrong = await executeImport(db, built, { passwords: { ...IMPORT_PW, 'ACC-ADMIN': 'Not-The-Planned-Pass-1' } }).catch((e) => e)
+    assert.ok(wrong instanceof ImportRefused)
+    assert.match(wrong.message, /ACC-ADMIN: the new password does not verify.*rolled back/)
+    assert.deepEqual(await tableCounts(db, tables), empty, 'nothing kept')
+    // A database error halfway (a duplicate primary key in the last planned rows).
+    const trucks = built.tables.find((t) => t.table === 'trucks')
+    const broken = { ...built, tables: built.tables.map((t) => (t.table === 'trucks' ? { ...t, rows: [...trucks.rows, trucks.rows[0]] } : t)) }
+    const dup = await executeImport(db, broken, { passwords: IMPORT_PW }).catch((e) => e)
+    assert.equal(dup.code, SQLSTATE.UNIQUE)
+    assert.deepEqual(await tableCounts(db, tables), empty, 'nothing kept')
+    // After both failures the import can still run.
+    await executeImport(db, built, { passwords: IMPORT_PW })
+    assert.equal((await db.get('SELECT count(*) AS n FROM accounts')).n, 3)
+  } finally {
+    await db.close()
   }
 })
 
@@ -679,7 +772,8 @@ test('the same data loads identically from SQLite and PostgreSQL (types, order, 
 
 // ---------- The whole server on PostgreSQL ----------
 
-test('server on PostgreSQL: secure seed, sign-in, actions, photos, restart', { skip }, async () => {
+test('server on PostgreSQL: secure seed, sign-in, actions, photos, restart', { skip }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: COLLECTION_DAY }) // drivers start trips only on collection days
   const { url, db } = await migrated()
   deployEnv(url)
   let srv = await serve(await createApi({ db, tickMs: 0 }))
@@ -718,6 +812,28 @@ test('server on PostgreSQL: secure seed, sign-in, actions, photos, restart', { s
     assert.equal((await srv.call('/state', null, adm2)).json.data.runs[0].results[stop.id].status, 'collected')
   } finally {
     await srv.close()
+    await db.close().catch(() => {})
+  }
+})
+
+test('server on PostgreSQL: without barangayName/officePhone settings (planned import) the apps load and settings save; nothing is invented', { skip }, async () => {
+  const { url, db } = await migrated()
+  deployEnv(url)
+  await (await createApi({ db, tickMs: 0 })).close() // secure seed
+  await db.run("DELETE FROM settings WHERE key IN ('barangayName', 'officePhone')")
+  const db2 = await openPostgres({ connectionString: url })
+  const srv = await serve(await createApi({ db: db2, tickMs: 0 }))
+  try {
+    const adm = await srv.login('admin', 'admin@cleantrack.gov', ADMIN_PW)
+    const drv = await srv.login('driver', 'driver.ortiz@cleantrack.ph', DRIVER_PW)
+    const res = await srv.login('resident', '0917 555 0192', RESIDENT_PW)
+    for (const token of [adm, drv, res]) assert.equal((await srv.call('/state', null, token)).status, 200)
+    assert.equal((await srv.call('/state', null, adm)).json.data.settings.barangayName, undefined)
+    assert.equal((await srv.act(adm, 'settings/update', { completionTarget: 80 })).status, 200)
+    assert.deepEqual(await db.all("SELECT key FROM settings WHERE key IN ('barangayName', 'officePhone')"), [], 'no artificial setting written')
+  } finally {
+    await srv.close()
+    await db2.close().catch(() => {})
     await db.close().catch(() => {})
   }
 })
@@ -877,4 +993,42 @@ test('logs: connection failures never show the connection string or password', {
   const { inspect } = await import('node:util')
   const dump = inspect(err, { depth: 10, showHidden: true })
   assert.ok(!dump.includes(u.password) && !dump.includes(u.toString()), 'no password or URL in the error')
+})
+
+// ---------- Phase 5.4: six-route demo fixture ----------
+
+test('six-route demo on a disposable PostgreSQL: same layout as SQLite, kept after a restart; refused without "disposable"', { skip }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: COLLECTION_DAY })
+  const { url, db } = await migrated()
+  deployEnv(url)
+  let api = await createApi({ db, tickMs: 0 })
+  const layout = (s) => ({
+    routes: s.routes.map((r) => [r.id, r.name, r.stops.length, (r.schedules ?? []).map((x) => [x.label, x.days.join(','), x.startTime, x.endTime, x.active])]),
+    trucks: s.trucks.map((t) => [t.id, t.plateNumber, t.routeId, t.driverId]),
+    drivers: s.drivers.map((d) => [d.id, d.name, d.truckId, d.shift]),
+  })
+  let db2
+  try {
+    await assert.rejects(() => applySixRouteDemo(api.service, { dialect: db.dialect }), /PostgreSQL/)
+    await applySixRouteDemo(api.service, { dialect: db.dialect, disposable: true })
+    const onPg = layout(api.service.state)
+    assert.equal(onPg.routes.length, 6)
+    assert.equal(new Set(onPg.trucks.map((x) => x[2])).size, 6)
+    await api.close()
+    db2 = await openPostgres({ connectionString: url })
+    api = await createApi({ db: db2, tickMs: 0 })
+    assert.deepEqual(layout(api.service.state), onPg, 'the same after a restart')
+    // The database itself refuses a second truck on one route.
+    await assert.rejects(() => db2.run("UPDATE trucks SET route_id = 'RT-02' WHERE id = 'TRK-03'"), (e) => e.code === SQLSTATE.UNIQUE)
+    // The same layout as on SQLite.
+    for (const k of ['DATABASE_URL']) delete process.env[k]
+    const lite = await createApi({ db: openDatabase(':memory:'), tickMs: 0 })
+    await applySixRouteDemo(lite.service, { dialect: 'sqlite' })
+    assert.deepEqual(layout(lite.service.state), onPg)
+    await lite.close()
+  } finally {
+    await api.close().catch(() => {})
+    await db.close().catch(() => {})
+    await db2?.close().catch(() => {})
+  }
 })

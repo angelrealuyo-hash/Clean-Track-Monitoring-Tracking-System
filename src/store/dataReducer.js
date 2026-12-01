@@ -7,13 +7,14 @@
 import { todayISO } from '../utils/format.js'
 import { IDLE_CONTROL, isCollectionStop, simElapsed } from '../services/trackingSimulation.js'
 import { feedbackId } from '../data/collectionFeedback.js'
-import { exceptionLabel, isPickupDate } from '../data/schedule.js'
+import { exceptionLabel, exceptionOn } from '../data/schedule.js'
 import { RESERVE_STATUSES } from '../data/truck.js'
 import { formatDate } from '../utils/format.js'
 import {
   activeRunIdOf,
   currentRunOf,
   findSchedule,
+  isRouteCollectionDate,
   primaryTruckId,
   routeById,
   routeOfStop,
@@ -146,8 +147,9 @@ function createRun(state, { by = 'admin', driverId, truckId, scheduleId = null }
     id,
     date,
     status: 'in-progress', // 'in-progress' | 'completed' | 'ended-early'
-    // Not a regular collection day (Mon/Wed/Fri): an office-recorded special run.
-    special: !isPickupDate(date, state.scheduleExceptions),
+    // Not one of this route's own collection days (its active schedules), or a
+    // suspended date: an office-recorded special run.
+    special: !(route && isRouteCollectionDate(state, route, date)) || Boolean(exceptionOn(date, state.scheduleExceptions)),
     startedAt: now(),
     endedAt: null,
     startedBy: by,

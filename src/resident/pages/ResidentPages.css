@@ -401,3 +401,13 @@ button.res-inline-link {
   text-decoration: none;
   border-left: 3px solid var(--ct-green-700);
 }
+
+/* Purok warning when choosing a route (a warning only; the route can still be saved). */
+.res-route-warning {
+  margin-bottom: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: #8a5300;
+  background: var(--ct-amber-100);
+  font-size: 0.9rem;
+}

@@ -14,7 +14,7 @@ import { createInitialData } from '../src/store/initialData.js'
 import { joinModel, nextTruckId, plateKey, splitModel, truckDeleteBlock } from '../src/data/truck.js'
 
 // A Wednesday (an official collection day).
-mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00') })
+mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-28T09:00:00+08:00') })
 
 const dir = mkdtempSync(join(tmpdir(), 'cleantrack-trucks-'))
 const dbPath = join(dir, 'test.db')

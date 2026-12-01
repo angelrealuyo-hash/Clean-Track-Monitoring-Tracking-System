@@ -45,7 +45,7 @@ export default function SchedulePage() {
     feedback: data.collectionFeedback ?? [],
     checkDates,
     since: resident.createdAt ? manilaDateISO(resident.createdAt) : '',
-    // Pickup days of the resident's route (its own schedules, else Mon/Wed/Fri).
+    // Pickup days of the resident's route: its own active schedules only (none = no pickup days).
     collects: (d) => isRouteCollectionDate(data, data.route, d),
   }
 

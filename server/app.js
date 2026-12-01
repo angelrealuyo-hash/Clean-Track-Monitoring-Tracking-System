@@ -14,7 +14,7 @@ import express from 'express'
 import { DEFAULT_DB_PATH, openConfiguredDatabase } from './db.js'
 import { createService } from './service.js'
 import { hashPassword, signToken, verifyPassword, verifyToken } from './auth.js'
-import { demoLoginEnabled, passwordFingerprint, passwordProblem, resolveSecret, strictCredentials } from './security.js'
+import { apiSecurityHeaders, demoLoginEnabled, passwordFingerprint, passwordProblem, resolveSecret, strictCredentials } from './security.js'
 import { assertNoPublicPasswords } from './credentials.js'
 import { describeError } from './logSafe.js'
 import { createLoginLimiter, lockedMessage } from './loginLimiter.js'
@@ -34,7 +34,23 @@ const RESET_COOLDOWN_MS = 10_000
 //   db: a database adapter (server/db.js); default: PostgreSQL when
 //       DATABASE_URL is set, else SQLite. A database opened here is closed by close().
 //   demoReset (tests only): { baselinePath, mainDbPath } for Demo Reset checks.
-export async function createApi({ db, tickMs = 15_000, limiter = createLoginLimiter(), demoReset = {} } = {}) {
+// Sign-ups per network address: 20 attempts within 15 minutes, then a 15-minute
+// wait (generous for a sign-up drive on one barangay Wi-Fi; stops mass sign-ups).
+const createSignupLimiter = () => createLoginLimiter({ ipMax: 20 })
+
+// The background job interval from CLEANTRACK_TICK_MS: unset or empty -> 15 s;
+// 0 -> OFF (no automatic reminders, Pick Up Checks, truck alerts, simulated GPS
+// log points or email sending; for supervised checks only); 1000 or more -> that
+// many milliseconds. Anything else is refused at startup.
+export function tickMsFromEnv(value = process.env.CLEANTRACK_TICK_MS) {
+  if (value === undefined || String(value).trim() === '') return 15_000
+  const n = Number(value)
+  if (n === 0) return 0
+  if (!Number.isInteger(n) || n < 1000) throw new Error('CLEANTRACK_TICK_MS must be 0 (background job off) or a whole number of milliseconds of at least 1000.')
+  return n
+}
+
+export async function createApi({ db, tickMs = 15_000, limiter = createLoginLimiter(), signupLimiter = createSignupLimiter(), demoReset = {} } = {}) {
   const ownsDb = !db
   db ??= await openConfiguredDatabase()
   let service, secret
@@ -51,6 +67,7 @@ export async function createApi({ db, tickMs = 15_000, limiter = createLoginLimi
   }
   const demoResetPaths = { baselinePath: demoReset.baselinePath ?? DEMO_BASELINE_PATH, mainDbPath: demoReset.mainDbPath ?? DEFAULT_DB_PATH }
   const api = express.Router()
+  api.use(apiSecurityHeaders)
   api.use(express.json({ limit: '1mb' }))
 
   // Background job: automatic notifications + email queue (in the service's
@@ -143,6 +160,15 @@ export async function createApi({ db, tickMs = 15_000, limiter = createLoginLimi
   })
 
   api.post('/auth/register', async (req, res, next) => {
+    // Every attempt counts (successful or not), per network address.
+    const key = `signup:${clientIp(req)}`
+    const wait = signupLimiter.retryAfter([key])
+    if (wait) {
+      const minutes = Math.max(1, Math.ceil(wait / 60_000))
+      res.set('Retry-After', String(Math.ceil(wait / 1000)))
+      return res.status(429).json({ error: `Too many sign-ups from this network. Please wait ${minutes} minute${minutes === 1 ? '' : 's'} and try again.` })
+    }
+    signupLimiter.recordFailure({ ip: key })
     try {
       const user = await service.register(req.body ?? {})
       res.status(201).json(await issue('resident', user.refId))

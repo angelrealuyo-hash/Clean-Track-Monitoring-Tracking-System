@@ -8,8 +8,8 @@ import { holidaysListedFor, isResidentPickupDate, phHolidayOn, phHolidaysOf, pic
 import { dayStatus } from '../src/data/calendarStatus.js'
 import { isPickupDate } from '../src/data/schedule.js'
 
-const CHRISTMAS_2026 = new Date('2026-12-25T09:00:00') // a Friday (collection day)
-const MONDAY_AFTER = new Date('2026-12-28T09:00:00') // a regular Monday
+const CHRISTMAS_2026 = new Date('2026-12-25T09:00:00+08:00') // a Friday (collection day)
+const MONDAY_AFTER = new Date('2026-12-28T09:00:00+08:00') // a regular Monday
 mock.timers.enable({ apis: ['Date'], now: CHRISTMAS_2026 })
 
 // ---------- The data itself ----------

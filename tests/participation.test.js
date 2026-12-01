@@ -16,8 +16,8 @@ import { todayISO, todayName } from '../src/utils/format.js'
 
 // Pin the clock to a Wednesday (an official collection day) so the tests do
 // not depend on the real weekday. Tests move it to a Tuesday where needed.
-export const WEDNESDAY = new Date('2026-10-28T09:00:00')
-export const TUESDAY = new Date('2026-10-27T09:00:00')
+export const WEDNESDAY = new Date('2026-10-28T09:00:00+08:00')
+export const TUESDAY = new Date('2026-10-27T09:00:00+08:00')
 mock.timers.enable({ apis: ['Date'], now: WEDNESDAY })
 
 
@@ -357,7 +357,7 @@ test('schedule: Monday, Wednesday and Friday only, whatever the saved rows say',
 
 test('API: a stop recorded by the office on a non-collection day is a special run', async () => {
   const adm = await login('admin', 'admin@cleantrack.gov', 'SuperAdmin#2025')
-  mock.timers.setTime(new Date('2026-10-31T09:00:00').getTime()) // Saturday
+  mock.timers.setTime(new Date('2026-10-31T09:00:00+08:00').getTime()) // Saturday
   try {
     const r = await send(adm, 'collection/mark', { stopId: 'STP-03', status: 'collected' })
     assert.equal(r.status, 200)

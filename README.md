@@ -50,7 +50,7 @@ Tracking, Collection Monitoring, Routes & Schedules and Collector's Management s
 
 **How it works:** each route's own active schedules decide its collection days and times; a route without an active
 schedule has **no collection days** (there is no barangay-wide fallback schedule). Drivers start trips on their route's days (the next collection
-of the day is picked for them; several trips a day, one per schedule). Residents choose their route in Profile; their
+of the day is picked for them; several trips a day, one per schedule). Residents choose their route in Profile (a route with no pickup point in their purok shows a warning; the choice is still saved); their
 pickup days, calendar, truck tracking and route messages follow it (not chosen yet: the truck serving their purok).
 Pickup reminders go out from 12 hours before a route's first collection (a collection before 5:00 AM is announced the
 evening before) and the Pick Up Check an hour before, each only to that route's residents (in-app and email). Live
@@ -85,8 +85,13 @@ npm test                          # unit + API tests (temporary in-memory databa
 npm run test:pg                   # the same server on a throwaway local PostgreSQL (Docker; removed afterwards)
 npx playwright install chromium   # once, for the browser test
 npm run test:e2e                  # full workflow in a real browser (temporary database; run on Mon/Wed/Fri)
+CLEANTRACK_E2E_SHIFT_DAYS=1 npm run test:e2e   # on another day: the test's clock moves ahead by whole days
 npm run lint
 ```
+
+Step-by-step instructions for beginners (starting, stopping, tests, demo, backups, staying off production by
+accident): [docs/RUNBOOK.md](docs/RUNBOOK.md). Architecture, security controls, verified vs. demo data, deferred work
+and defense talking points: [docs/SYSTEM-OVERVIEW.md](docs/SYSTEM-OVERVIEW.md).
 
 ### Demo accounts (development only)
 
@@ -117,6 +122,8 @@ A **new production database** gets no demo accounts: only an Admin account from 
 - **`CLEANTRACK_TRUST_PROXY`**: set (e.g. `1`) only when `npm start` runs behind a reverse proxy, so each visitor's
   own address is limited instead of the proxy's. People sharing one address (e.g. one barangay Wi-Fi) share the
   per-address limit.
+- **Sign-ups** are limited to 20 attempts per network address within 15 minutes (then a 15-minute wait), so the
+  public Create Account page cannot be used for mass sign-ups.
 - **Changing a password** (6-128 characters, not only spaces, different from the current one) signs that account out
   on its other devices; the device that changed it stays signed in.
 
@@ -137,7 +144,7 @@ Copy `.env.example` to `.env`. Nothing is required for development; production n
 | `CLEANTRACK_DEMO_LOGIN` | `true` shows demo sign-in buttons in `npm run dev` only (never in production) |
 | `CLEANTRACK_TRUST_PROXY` | Trust the reverse proxy's client address (production behind a proxy only) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email sending. **Without `SMTP_HOST` and `MAIL_FROM`, emails are logged as "not configured" and are not sent.** |
-| `CLEANTRACK_TICK_MS` | How often automatic notifications run (default 15000 ms) |
+| `CLEANTRACK_TICK_MS` | How often the background job runs (automatic messages, simulated GPS log points, email queue): default 15000 ms; `0` turns it off (supervised checks only; the server says so at startup); otherwise at least 1000 |
 
 ## Demo Reset (testing again and again)
 
@@ -145,8 +152,15 @@ Demo Reset works on a **separate demo copy** of the database, never on the main 
 
 ```bash
 npm run demo:setup     # copy the main database into server/data/demo/ (main file only read; activity cleared)
+npm run demo:setup -- --six-routes   # OR a new six-route demo copy (main database not used); --replace to rebuild
 npm run dev:demo       # run the app on the demo copy, Demo Reset switched on, email off
 ```
+
+**Six-route demo** (`server/demoSixRoutes.js`): M.L.Q., Capistrano and "Route 4 (name to confirm)" to "Route 6 (name
+to confirm)", each with its own demo truck (`DEMO 002`...) and demo driver, built through the normal admin rules and
+the same every time. Only M.L.Q. and Capistrano get schedules (their confirmed before-5:00 AM and 8:00 PM collections,
+on **demo days** Mon/Wed/Fri, labelled "demo days"); the other routes get no schedule and no pickup points until the
+barangay confirms them. It is refused in production, on PostgreSQL, and on any database other than a new one.
 
 Settings → **5. Demo Data** → **Reset Demo Data** asks twice (the second time you type `RESET DEMO DATA`).
 It puts the demo copy back to the demo starting point: the **route setup** (routes, pickup points, depots, schedules,
@@ -179,7 +193,7 @@ it as locked.
   conflicts such as changing the driver during a route). Residents only receive their own reports and profile.
 - **Shared data**: every app reads the same records; open screens update live (Server-Sent Events).
 - **Collection records**: Start Route saves a collection run; each pickup point is recorded by the driver
-  (or office) with time, recorder and bags. "Missed" needs a reason; "not yet visited" stays separate.
+  (or office) with time and recorder (no bag counts). "Missed" needs a reason; "not yet visited" stays separate.
 - **Simulated GPS** (`src/services/trackingSimulation.js`): the truck follows the route's fixed points, waits at each
   pickup point until it is recorded, and is labelled **SIMULATED GPS — DEMO MODE** everywhere. Position is calculated
   from saved controls + clock, so all screens agree. Key positions are saved in `location_history` (source `SIMULATED`).
@@ -307,3 +321,6 @@ saved schedule to Monday/Wednesday/Friday).
 - `nodemailer` is pinned to 10.1.0; advisories about crafted addresses are fixed in 10.1.4+. CleanTrack only accepts
   plain addresses (letters, digits, `._%+-`), which avoids those cases; upgrade when convenient.
 - Single server process with SQLite: right for one barangay, not for city-wide use.
+- No audit log of administrative actions yet (a design is in `docs/SYSTEM-OVERVIEW.md`).
+- Deferred: the Supabase sign-in check with the new passwords (Phase 5.2 Step D), the Supabase admin password
+  change, and email sending. Full list: `docs/SYSTEM-OVERVIEW.md` section 9.
