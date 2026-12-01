@@ -24,6 +24,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { buildImport, checkTarget, executeImport, ImportRefused } from '../scripts/import-sqlite-to-supabase.mjs'
 import { makeImportFixture } from './importFixture.js'
+import { applySixRouteDemo } from '../server/demoSixRoutes.js'
 
 const BASE_URL = process.env.CLEANTRACK_TEST_PG_URL
 const skip = BASE_URL ? false : 'PostgreSQL tests run with `npm run test:pg` (local throwaway database)'
@@ -992,4 +993,42 @@ test('logs: connection failures never show the connection string or password', {
   const { inspect } = await import('node:util')
   const dump = inspect(err, { depth: 10, showHidden: true })
   assert.ok(!dump.includes(u.password) && !dump.includes(u.toString()), 'no password or URL in the error')
+})
+
+// ---------- Phase 5.4: six-route demo fixture ----------
+
+test('six-route demo on a disposable PostgreSQL: same layout as SQLite, kept after a restart; refused without "disposable"', { skip }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: COLLECTION_DAY })
+  const { url, db } = await migrated()
+  deployEnv(url)
+  let api = await createApi({ db, tickMs: 0 })
+  const layout = (s) => ({
+    routes: s.routes.map((r) => [r.id, r.name, r.stops.length, (r.schedules ?? []).map((x) => [x.label, x.days.join(','), x.startTime, x.endTime, x.active])]),
+    trucks: s.trucks.map((t) => [t.id, t.plateNumber, t.routeId, t.driverId]),
+    drivers: s.drivers.map((d) => [d.id, d.name, d.truckId, d.shift]),
+  })
+  let db2
+  try {
+    await assert.rejects(() => applySixRouteDemo(api.service, { dialect: db.dialect }), /PostgreSQL/)
+    await applySixRouteDemo(api.service, { dialect: db.dialect, disposable: true })
+    const onPg = layout(api.service.state)
+    assert.equal(onPg.routes.length, 6)
+    assert.equal(new Set(onPg.trucks.map((x) => x[2])).size, 6)
+    await api.close()
+    db2 = await openPostgres({ connectionString: url })
+    api = await createApi({ db: db2, tickMs: 0 })
+    assert.deepEqual(layout(api.service.state), onPg, 'the same after a restart')
+    // The database itself refuses a second truck on one route.
+    await assert.rejects(() => db2.run("UPDATE trucks SET route_id = 'RT-02' WHERE id = 'TRK-03'"), (e) => e.code === SQLSTATE.UNIQUE)
+    // The same layout as on SQLite.
+    for (const k of ['DATABASE_URL']) delete process.env[k]
+    const lite = await createApi({ db: openDatabase(':memory:'), tickMs: 0 })
+    await applySixRouteDemo(lite.service, { dialect: 'sqlite' })
+    assert.deepEqual(layout(lite.service.state), onPg)
+    await lite.close()
+  } finally {
+    await api.close().catch(() => {})
+    await db.close().catch(() => {})
+    await db2?.close().catch(() => {})
+  }
 })
