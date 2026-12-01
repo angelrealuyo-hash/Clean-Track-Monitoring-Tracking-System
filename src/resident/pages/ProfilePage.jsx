@@ -7,6 +7,7 @@ import ChangePasswordModal from '../../components/ChangePasswordModal.jsx'
 import EditProfileModal from '../components/EditProfileModal.jsx'
 import AvatarPicker from '../../components/AvatarPicker.jsx'
 import { useData } from '../../store/dataContext.js'
+import { routeMissesPurok } from '../../store/view.js'
 import { useResident } from '../../auth/useAccount.js'
 import { useToast } from '../../components/toast/toastContext.js'
 import { barangay } from '../../data/barangay.js'
@@ -38,6 +39,10 @@ export default function ProfilePage() {
   const [routeChoice, setRouteChoice] = useState(resident.routeId ?? '')
   const [routeSaving, setRouteSaving] = useState(false)
   const chosenRoute = routes.find((r) => r.id === resident.routeId)
+  // A route whose pickup points are all in other puroks: a warning only. The
+  // resident decides their route (e.g. they live at a purok border).
+  const picked = routes.find((r) => r.id === routeChoice)
+  const purokMismatch = routeMissesPurok(picked, resident.purok)
   function saveRoute() {
     setRouteSaving(true)
     update({ routeId: routeChoice || null }).then((res) => {
@@ -92,6 +97,11 @@ export default function ProfilePage() {
             </option>
           ))}
         </select>
+        {purokMismatch && (
+          <p className="res-route-warning res-gap" role="status">
+            {picked.name} has no pickup points in {resident.purok} (it stops in {picked.puroks.join(', ')}). You can still choose it if this truck collects on your street.
+          </p>
+        )}
         <button type="button" className="ct-btn ct-btn--primary ct-btn--block res-gap" disabled={routeSaving || routeChoice === (resident.routeId ?? '')} onClick={saveRoute}>
           <Truck size={15} /> Save Route
         </button>

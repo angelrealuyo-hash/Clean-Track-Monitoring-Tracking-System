@@ -12,6 +12,10 @@
 // that truck.
 import { currentRun } from './dataReducer.js'
 import { notificationsForResident } from './selectors.js'
+import { isCollectionStop } from '../services/trackingSimulation.js'
+
+/** True when a route option has pickup points but none in this purok (a warning only, never a block). */
+export const routeMissesPurok = (option, purok) => Boolean(option && purok && option.puroks?.length && !option.puroks.includes(purok))
 import { primaryTruckId, residentRouteId, rosterTruckOfDriver, routeOfTruck, routesOf, sessionOf, truckById, truckForResident, truckOfDriver, withLegacy, withoutLegacy } from './fleet.js'
 
 export const userKeyOf = (user) => (user.role === 'admin' ? 'ADMIN' : user.refId)
@@ -115,8 +119,9 @@ export function viewFor(full, user) {
     // The open run only (an earlier day's leftover run is not shown as active).
     ...(truck ? { sessions: { [truck.id]: { ...sessionOf(state, truck.id), activeRunId: activeRunId && run?.id === activeRunId ? activeRunId : null } } } : {}),
     residents: resident ? [resident] : [],
-    // The routes the office set up, for choosing one (names only).
-    routeOptions: routesOf(state).map((r) => ({ id: r.id, name: r.name, shortName: r.shortName ?? '' })),
+    // The routes the office set up, for choosing one: names and the puroks of
+    // their pickup points (for the purok warning; a warning only, never a block).
+    routeOptions: routesOf(state).map((r) => ({ id: r.id, name: r.name, shortName: r.shortName ?? '', puroks: [...new Set(r.stops.filter(isCollectionStop).map((x) => x.purok))] })),
     reports: state.reports.filter((r) => r.residentId === user.refId),
     collectionFeedback: (state.collectionFeedback ?? []).filter((f) => f.residentId === user.refId),
     driverIssues: [],

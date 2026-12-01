@@ -68,7 +68,7 @@ export default function NotifyResidentsModal({ onSend, onClose }) {
           <input id="b-subject" className="ct-input" maxLength={80} placeholder="e.g. Organic Collection Schedule Update" value={form.subject} onChange={set('subject')} aria-invalid={!!errors.subject} />
         </Field>
         <Field label="Message" htmlFor="b-message" required error={errors.message} hint={`${form.message.length}/300`}>
-          <textarea id="b-message" className="ct-input" maxLength={300} placeholder="e.g. The truck is running 20 minutes late due to road clearing. Please keep bins secured." value={form.message} onChange={set('message')} aria-invalid={!!errors.message} />
+          <textarea id="b-message" className="ct-input" maxLength={300} placeholder="e.g. The truck is running 20 minutes late due to road clearing. Please keep your garbage bags tied." value={form.message} onChange={set('message')} aria-invalid={!!errors.message} />
         </Field>
         <div className="ct-field">
           <span className="ct-label">Delivery</span>

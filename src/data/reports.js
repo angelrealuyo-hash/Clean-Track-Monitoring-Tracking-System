@@ -1,10 +1,10 @@
 // Resident-submitted problem reports.
 // status: 'submitted' | 'in-progress' | 'resolved'
 export const reportCategories = [
-  { id: 'missed', label: 'Missed Garbage Collection', hint: 'Scheduled pickup bypassed your bin' },
+  { id: 'missed', label: 'Missed Garbage Collection', hint: 'Scheduled pickup passed your garbage bags' },
   { id: 'no-truck', label: 'Garbage Truck Did Not Arrive', hint: 'Collection window passed with no truck' },
-  { id: 'spillage', label: 'Improper Waste Collection / Spillage', hint: 'Litter scattered or bin damaged' },
-  { id: 'overflow', label: 'Overflowing Communal Garbage', hint: 'Communal bin needs an extra pickup' },
+  { id: 'spillage', label: 'Improper Waste Collection / Spillage', hint: 'Litter scattered or bags torn' },
+  { id: 'overflow', label: 'Overflowing Communal Garbage', hint: 'Shared pickup point needs an extra pickup' },
   { id: 'other', label: 'Other Community Waste Concern', hint: 'General sanitation questions' },
 ]
 
@@ -24,7 +24,7 @@ export const reports = [
     residentId: 'RES-402',
     category: 'overflow',
     location: 'Near Demo Stop 4, Purok 2',
-    description: 'Communal waste bin is full before the evening.',
+    description: 'Garbage bags pile up at the shared pickup point before the evening.',
     submittedAt: '2024-10-23T15:15:00',
     status: 'submitted',
     adminResponse: null,

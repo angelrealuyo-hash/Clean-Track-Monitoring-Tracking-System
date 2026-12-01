@@ -271,7 +271,7 @@ export default function ReportsAnalyticsPage() {
                       <td>
                         <strong>{formatDate(h.run.date)}</strong>
                         <small className="ct-mono">{h.run.id}</small>
-                        {h.run.special && <small>Special (not Mon/Wed/Fri)</small>}
+                        {h.run.special && <small>Special (not a scheduled collection day)</small>}
                       </td>
                       <td>{h.run.driverName}</td>
                       <td>
