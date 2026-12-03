@@ -160,12 +160,12 @@ migration files, a disposable-database test (`npm run test:pg`), then deploy wit
 
 | Item | Status |
 |---|---|
-| Signing in to Supabase with the three accounts' passwords (Phase 5.2 Step D / 6.2) | Public checks passed live (Phase 6); the account check needs the owner to type the passwords: `bash server/data/phase6/phase6-signin.sh` |
+| Signing in to Supabase with the admin password | Public checks passed live; the driver and resident accounts were removed with the operational data. The admin check needs the owner to type the password (local script `server/data/phase6/admin-signin.sh`) |
 | Changing the Supabase admin password | **Deferred** |
 | Email notifications (SMTP) | **Deferred**; emails are logged as "not configured" |
 | Real vehicle GPS | **Not implemented**; GPS is simulated |
 | Real Hagonoy pickup points, coordinates, the other four route names, every route's days and exact times, truck and driver details | **Must be supplied/confirmed by the barangay** before being shown as real |
-| Supabase data assignments (TRK-02 has no route; RT-09 has no truck) | Left as imported; not changed automatically |
+| Supabase operational data | Cleared by the owner's decision on 2026-12-01 (all trucks, drivers, residents, routes, pickup points and activity removed; admin account, settings and ID counters kept): ready for manual entry |
 | Audit log | Designed (section 8), not implemented |
 | Content-Security-Policy and page framing protection | Add at the hosting proxy for a public deployment (map tiles need an allowance) |
 | Sign-in/sign-up limits are per server process and reset on restart | Acceptable: only one server runs per database |

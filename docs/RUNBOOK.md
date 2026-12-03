@@ -48,6 +48,7 @@ server first (`Ctrl+C` in its terminal).
 | `npm test` | unit + API tests (234 tests; the 28 PostgreSQL ones are skipped here) | temporary in-memory/temp-file SQLite only |
 | `npm run test:pg` | the PostgreSQL tests on a **throwaway local PostgreSQL in Docker**, removed afterwards | only that container (local addresses only; Supabase is refused) |
 | `npm run test:e2e` | full Admin/Driver/Resident workflow in a real browser (Chromium) | its own temporary SQLite database |
+| `npm run test:e2e:empty` | every page with no operational data (empty database ready for manual entry); run `npm run build` first | its own temporary SQLite database |
 | `npm run lint` | code checks | nothing |
 
 Notes:
