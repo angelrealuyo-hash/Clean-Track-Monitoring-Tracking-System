@@ -881,19 +881,12 @@ try {
   })
 
   await step('System audit fixes', async () => {
-    // The office sets a new password for a resident who forgot theirs.
+    // The Residents list has no Sign-in column or Set Password button (removed).
     await a.goto(`${B}/admin/residents`)
-    await a.getByRole('button', { name: 'Set new password for Pedro Santos' }).click()
-    const dlg = a.getByRole('dialog')
-    await dlg.locator('#res-pw-next').fill('pedro-new-1')
-    await dlg.locator('#res-pw-again').fill('pedro-new-2')
-    await dlg.getByRole('button', { name: 'Set Password' }).click()
-    check('X1 Set resident password: the two entries must match', await seen(dlg.getByText('The two passwords do not match.')))
-    await dlg.locator('#res-pw-again').fill('pedro-new-1')
-    await dlg.getByRole('button', { name: 'Set Password' }).click()
-    await gone(a.getByRole('dialog'))
-    const signIn = (password) => fetch(`${B}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'resident', identifier: '0918 111 2233', password }) }).then((x) => x.status)
-    check('X2 Resident signs in with the new password; the old one is refused', (await signIn('pedro-new-1')) === 200 && (await signIn('pedro1')) === 401)
+    await seen(a.locator('th', { hasText: /collection route/i }), 10000)
+    const headers = (await a.locator('th').allInnerTexts()).map((t) => t.trim().toLowerCase())
+    const pwButtons = await a.getByRole('button', { name: /Set (new )?password/i }).count()
+    check('X1 Residents list: no Sign-in column and no Set Password button', headers.includes('collection route') && !headers.some((h) => h.includes('sign-in')) && pwButtons === 0, `columns: ${headers.join(' | ')}; password buttons ${pwButtons}`)
     // Admin "Forgot Password?" explains what to do instead of pretending to send a link.
     const lp = watch(await browser.newPage({ viewport: { width: 1366, height: 768 } }))
     await lp.goto(`${B}/admin/login`)
