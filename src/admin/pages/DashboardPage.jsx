@@ -22,6 +22,7 @@ import { useTracking } from '../../tracking/trackingContext.js'
 import { STATUS_LABELS, STATUS_TONES, isCollectionStop } from '../../services/trackingSimulation.js'
 import { reportCategories } from '../../data/reports.js'
 import { useData } from '../../store/dataContext.js'
+import NoTrucksYet from '../components/NoTrucksYet.jsx'
 import { getCollectionSummary, getStopStatus, stopStatusMeta, truckStatusMeta } from '../../store/selectors.js'
 import { formatDateTime, formatTime, todayName } from '../../utils/format.js'
 import '../components/AdminPage.css'
@@ -39,7 +40,13 @@ const truckStatusText = {
 }
 
 // PDF pages 3-4
+// Needs a truck: with none registered yet (e.g. a new, empty database) it shows how to start.
 export default function DashboardPage() {
+  const { data } = useData()
+  return data.truck ? <DashboardPageContent /> : <NoTrucksYet title="Dashboard" subtitle="Today at a glance" />
+}
+
+function DashboardPageContent() {
   const { route, state, progress, error } = useTracking()
   const { data } = useData()
   const { truck, drivers } = data

@@ -18,7 +18,8 @@ export default function TrackTruckPage() {
   const { dispatch } = useData()
   const { data, resident, route, state, progress } = t
   const truck = data.truck
-  const driver = data.drivers.find((d) => d.id === truck.driverId)
+  // No truck yet (e.g. a new, empty database): truck is null.
+  const driver = truck ? data.drivers.find((d) => d.id === truck.driverId) : null
   const [focus, setFocus] = useState(null)
   function setPref(value) {
     dispatch({ type: 'resident/update', payload: { id: resident.id, patch: { prefs: { ...resident.prefs, truckNearby: value } } } })
@@ -58,7 +59,7 @@ export default function TrackTruckPage() {
       <section className="m-card m-card--flush">
         <div className="res-map-wrap">
           <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
-            <TrackingMap className="m-map m-map--tall" route={route} state={state} progress={progress} focusRequest={focus} truckLabel={truck.id} notice={t.error} mapCenter={data.settings?.mapCenter} />
+            <TrackingMap className="m-map m-map--tall" route={route} state={state} progress={progress} focusRequest={focus} truckLabel={truck?.id ?? ''} notice={t.error} mapCenter={data.settings?.mapCenter} />
           </ErrorBoundary>
           {/* Finding the truck needs a truck on a route. */}
           {!t.error && (
@@ -85,7 +86,7 @@ export default function TrackTruckPage() {
             <Truck size={16} />
           </span>
           <div className="m-grow">
-            <strong>Truck {truck.id}</strong>
+            <strong>{truck ? `Truck ${truck.id}` : 'No truck assigned yet'}</strong>
             <p className="m-muted">Garbage truck</p>
           </div>
           <StatusBadge tone={t.tone}>{t.label}</StatusBadge>

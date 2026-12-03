@@ -11,6 +11,7 @@ import { useTracking } from '../../tracking/trackingContext.js'
 import { useFleetTracking } from '../../tracking/useFleetTracking.js'
 import { STATUS_LABELS, STATUS_TONES } from '../../services/trackingSimulation.js'
 import { useData } from '../../store/dataContext.js'
+import NoTrucksYet from '../components/NoTrucksYet.jsx'
 import { formatCoords, formatTime, todayISO } from '../../utils/format.js'
 import { exceptionOn } from '../../data/schedule.js'
 import { isRouteCollectionDate, routeDaysLabel, truckOfRoute } from '../../store/fleet.js'
@@ -18,7 +19,13 @@ import '../components/AdminPage.css'
 import './LiveTrackingPage.css'
 
 // PDF pages 8-11 (Track, Live Tracking, View Route)
+// Needs a truck: with none registered yet (e.g. a new, empty database) it shows how to start.
 export default function LiveTrackingPage() {
+  const { data } = useData()
+  return data.truck ? <LiveTrackingPageContent /> : <NoTrucksYet title="Live Tracking" subtitle="Simulated truck positions (demo GPS)" />
+}
+
+function LiveTrackingPageContent() {
   const { route, state, progress, error, tickMs } = useTracking()
   const { data, setViewingTruck } = useData()
   const { truck } = data

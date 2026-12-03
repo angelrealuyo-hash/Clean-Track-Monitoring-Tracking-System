@@ -86,6 +86,7 @@ npm run test:pg                   # the same server on a throwaway local Postgre
 npx playwright install chromium   # once, for the browser test
 npm run test:e2e                  # full workflow in a real browser (temporary database; run on Mon/Wed/Fri)
 CLEANTRACK_E2E_SHIFT_DAYS=1 npm run test:e2e   # on another day: the test's clock moves ahead by whole days
+npm run test:e2e:empty            # every page with NO trucks, routes, drivers or residents (after npm run build)
 npm run lint
 ```
 
