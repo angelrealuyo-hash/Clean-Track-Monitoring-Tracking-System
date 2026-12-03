@@ -48,13 +48,13 @@ export default function TruckPage() {
   const trucks = allTrucks(data)
   // Falls back to the first truck when the selected one was deleted.
   const truck = trucks.find((t) => t.id === selectedId) ?? trucks[0]
-  const routeOf = (t) => routeById(data, t.routeId)
-  const driverOf = (t) => drivers.find((d) => d.id === t.driverId)
+  const routeOf = (t) => (t ? routeById(data, t.routeId) : null)
+  const driverOf = (t) => (t ? drivers.find((d) => d.id === t.driverId) : null)
   const route = routeOf(truck)
   const driver = driverOf(truck)
-  const status = truckStatusMeta[truck.status] ?? truckStatusMeta.active
-  const lastService = truck.maintenance?.[0]
-  const maintenance = truck.maintenance ?? []
+  const status = truckStatusMeta[truck?.status] ?? truckStatusMeta.active
+  const lastService = truck?.maintenance?.[0]
+  const maintenance = truck?.maintenance ?? []
   const onRoutes = trucks.filter((t) => routeOf(t)).length
 
   const open = (kind, t = truck) => setModal({ kind, truckId: t.id })
@@ -68,20 +68,48 @@ export default function TruckPage() {
       close()
     })
 
+  const header = (
+    <PageHeader
+      eyebrow={<>Fleet Operations / <b>Truck Management</b></>}
+      title="Truck Management"
+      subtitle="The barangay's garbage trucks: one dedicated truck per collection route"
+      actions={
+        <>
+          <button type="button" className="ct-btn ct-btn--primary" onClick={() => setModal({ kind: 'add' })}>
+            <Plus size={16} /> Add Truck
+          </button>
+        </>
+      }
+    />
+  )
+  const addModal = modal?.kind === 'add' && (
+    <TruckFormModal
+      trucks={trucks}
+      statuses={RESERVE_STATUSES}
+      onClose={close}
+      onSave={(form) => run({ type: 'truck/add', payload: form }, `${form.id} added`, () => setSelectedId(form.id))}
+    />
+  )
+
+  // No trucks yet (e.g. a new, empty database): only Add Truck.
+  if (!truck)
+    return (
+      <div className="admin-page">
+        {header}
+        <article className="ct-card">
+          <div className="ct-card__body">
+            <p className="ct-empty">
+              No trucks are registered yet. Use <b>Add Truck</b> to add the barangay's first truck, then give it its route (Assign Route) and its driver on duty.
+            </p>
+          </div>
+        </article>
+        {addModal}
+      </div>
+    )
+
   return (
     <div className="admin-page">
-      <PageHeader
-        eyebrow={<>Fleet Operations / <b>Truck Management</b></>}
-        title="Truck Management"
-        subtitle="The barangay's garbage trucks: one dedicated truck per collection route"
-        actions={
-          <>
-            <button type="button" className="ct-btn ct-btn--primary" onClick={() => setModal({ kind: 'add' })}>
-              <Plus size={16} /> Add Truck
-            </button>
-          </>
-        }
-      />
+      {header}
 
       <section className="ct-stats" aria-label="Truck summary">
         <StatCard label="Registered Trucks" icon={Truck} value={trucks.length} unit={trucks.length === 1 ? 'truck' : 'trucks'}>
@@ -324,14 +352,7 @@ export default function TruckPage() {
         </div>
       </div>
 
-      {modal?.kind === 'add' && (
-        <TruckFormModal
-          trucks={trucks}
-          statuses={RESERVE_STATUSES}
-          onClose={close}
-          onSave={(form) => run({ type: 'truck/add', payload: form }, `${form.id} added`, () => setSelectedId(form.id))}
-        />
-      )}
+      {addModal}
       {modal?.kind === 'edit' && target && (
         <TruckFormModal
           truck={target}

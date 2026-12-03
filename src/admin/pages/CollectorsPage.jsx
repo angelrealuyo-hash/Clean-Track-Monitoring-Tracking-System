@@ -10,6 +10,7 @@ import Modal from '../../components/Modal.jsx'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import Avatar from '../../components/Avatar.jsx'
 import { useData } from '../../store/dataContext.js'
+import NoTrucksYet from '../components/NoTrucksYet.jsx'
 import { useToast } from '../../components/toast/toastContext.js'
 import { driverStatusMeta, truckStatusMeta } from '../../store/selectors.js'
 import { initials } from '../../store/dataReducer.js'
@@ -24,7 +25,13 @@ const byName = (a, b) => a.name.localeCompare(b.name)
 // truck has its own roster): capacity summary, then
 // the Morning and Afternoon shift rosters (1 Driver + 3 Crew Members each).
 // All counts come from the saved records (src/data/personnel.js).
+// Needs a truck: with none registered yet (e.g. a new, empty database) it shows how to start.
 export default function CollectorsPage() {
+  const { data } = useData()
+  return data.truck ? <CollectorsPageContent /> : <NoTrucksYet title="Collector's Management" subtitle="Drivers and crew of each truck" />
+}
+
+function CollectorsPageContent() {
   const { data, dispatch } = useData()
   const toast = useToast()
   const { drivers, truck, route } = data

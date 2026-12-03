@@ -27,7 +27,8 @@ export default function HomePage() {
   const t = useTruckForResident()
   const { data, resident, route, state, progress } = t
   const truck = data.truck
-  const driver = data.drivers.find((d) => d.id === truck.driverId)
+  // No truck yet (e.g. a new, empty database): truck is null.
+  const driver = truck ? data.drivers.find((d) => d.id === truck.driverId) : null
   const firstName = resident.name.split(' ')[0]
   const advisory = notificationsForResident(data.notifications, resident).find((n) => n.zone && n.kind !== 'pickup-check')
   const street = resident.address.split(',')[0]
@@ -64,7 +65,7 @@ export default function HomePage() {
                 <Truck size={13} /> Truck
               </dt>
               <dd>
-                {truck.id} {driver && <span className="m-muted">({driver.name})</span>}
+                {truck?.id ?? 'No truck yet'} {driver && <span className="m-muted">({driver.name})</span>}
               </dd>
               <dt>
                 <RouteIcon size={13} /> Area
@@ -104,7 +105,7 @@ export default function HomePage() {
           <StatusBadge tone="amber">Demo location</StatusBadge>
         </div>
         <ErrorBoundary fallback={<p className="ct-empty">The map could not load.</p>}>
-          <TrackingMap className="m-map" route={route} state={state} progress={progress} truckLabel={truck.id} notice={t.error} mapCenter={data.settings?.mapCenter} />
+          <TrackingMap className="m-map" route={route} state={state} progress={progress} truckLabel={truck?.id ?? ''} notice={t.error} mapCenter={data.settings?.mapCenter} />
         </ErrorBoundary>
         <Link to="/resident/track" className="res-card-link">
           See the truck on the map <ArrowRight size={14} />

@@ -22,6 +22,7 @@ import MarkMissedModal from '../components/MarkMissedModal.jsx'
 import ConfirmModal from '../../components/ConfirmModal.jsx'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import { useData } from '../../store/dataContext.js'
+import NoTrucksYet from '../components/NoTrucksYet.jsx'
 import { useAuth } from '../../auth/authContext.js'
 import { useTracking } from '../../tracking/trackingContext.js'
 import { useToast } from '../../components/toast/toastContext.js'
@@ -37,7 +38,13 @@ import './CollectionMonitoringPage.css'
 // PDF pages 25-26
 const recordedBy = (r) => (r.byName ? `${r.byName} (${r.by})` : r.by)
 
+// Needs a truck: with none registered yet (e.g. a new, empty database) it shows how to start.
 export default function CollectionMonitoringPage() {
+  const { data } = useData()
+  return data.truck ? <CollectionMonitoringPageContent /> : <NoTrucksYet title="Collection Monitoring" subtitle="Collection runs and pickup records" />
+}
+
+function CollectionMonitoringPageContent() {
   const { data, dispatch } = useData()
   const { sessions } = useAuth()
   const { progress } = useTracking()
