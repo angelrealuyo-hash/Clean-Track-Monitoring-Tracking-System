@@ -9,7 +9,7 @@
 // automatic; with asynchronous database calls two requests could otherwise
 // both start from the same version and the second would be refused.) The
 // stale-server check (409) still protects against a SECOND server.
-import { dataReducer, nextId, currentRun } from '../src/store/dataReducer.js'
+import { dataReducer, currentRun, issueIds, usedResidentIds } from '../src/store/dataReducer.js'
 import { createInitialData } from '../src/store/initialData.js'
 import { viewFor } from '../src/store/view.js'
 import { computeSimulation, isCollectionStop, validateRoute } from '../src/services/trackingSimulation.js'
@@ -294,7 +294,8 @@ export async function createService(db) {
     if (await findAccount(db, 'resident', p)) throw new HttpError(409, 'This number already has an account. Sign in instead.')
     if (e && (await findAccount(db, 'resident', e))) throw new HttpError(409, 'An account with this email already exists. Sign in instead.')
 
-    const id = nextId('RES', state.residents, 3)
+    // Never reissued, even after the resident was deleted (saved 'RES' counter; see resident/add).
+    const id = issueIds(state, 'RES', usedResidentIds(state), 1, 3).ids[0]
     const next = dataReducer(state, { type: 'resident/add', payload: { id, name: cleanName, email: e, phone: p, address: `${s}, ${purok}`, purok } })
     // The account and the resident record are saved together: all or nothing.
     await commit(next, () => insertAccount(db, { id: `ACC-${id}`, role: 'resident', refId: id, email: e, phone: p, passwordHash: hashPassword(password) }))

@@ -59,6 +59,13 @@ export function usedStopIds(state) {
     ...(state.driverIssues ?? []).map((x) => x.stopId),
   ])
 }
+// Driver and resident IDs still in use or referred to by history.
+export function usedDriverIds(state) {
+  return asIds([...state.drivers.map((d) => d.id), ...(state.runs ?? []).map((r) => r.driverId), ...(state.driverIssues ?? []).map((x) => x.driverId)])
+}
+export function usedResidentIds(state) {
+  return asIds([...state.residents.map((r) => r.id), ...(state.reports ?? []).map((r) => r.residentId), ...(state.collectionFeedback ?? []).map((f) => f.residentId)])
+}
 export function usedScheduleIds(state) {
   return asIds([...routesOf(state).flatMap(schedulesOf).map((x) => x.id), ...(state.runs ?? []).map((r) => r.scheduleId)])
 }
@@ -337,8 +344,10 @@ function reduce(state, action) {
 
     // ---------- Drivers ----------
     case 'driver/add': {
-      const driver = { ...p, id: nextId('DRV', state.drivers), initials: initials(p.name) }
-      return { ...state, drivers: [...state.drivers, driver] }
+      // Never reissued, even after the driver was deleted (saved 'DRV' counter).
+      const issued = issueIds(state, 'DRV', usedDriverIds(state))
+      const driver = { ...p, id: issued.ids[0], initials: initials(p.name) }
+      return { ...state, drivers: [...state.drivers, driver], idCounters: issued.idCounters }
     }
 
     case 'driver/update': {
@@ -580,6 +589,8 @@ function reduce(state, action) {
 
     case 'resident/add': {
       const num = p.id.split('-').pop()
+      // Remember the highest resident number issued (saved 'RES' counter), so it is never reissued.
+      state = { ...state, idCounters: { ...(state.idCounters ?? {}), RES: Math.max(Number(state.idCounters?.RES) || 0, Number(num) || 0) } }
       const resident = {
         ...p,
         initials: initials(p.name),

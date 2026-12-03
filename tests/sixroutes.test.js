@@ -169,3 +169,36 @@ test('the resident view lists each route with the puroks of its pickup points; a
   assert.equal(routeMissesPurok(undefined, 'Purok 2'), false)
   await api.close()
 })
+
+test('driver and resident IDs are never reissued, even after every record was deleted', async () => {
+  const api = await fresh()
+  const run = (type, payload) => api.service.perform(ADMIN, { type, payload })
+  // Existing data: the next ID follows the highest one in use (unchanged behaviour), and is now remembered.
+  await run('truck/add', { id: 'TRK-02', plateNumber: 'DEMO 002', type: 'Mini Compactor', model: '', capacityTons: 4, fuel: 'Diesel Euro-4', status: 'active' })
+  await run('driver/add', { name: 'Demo Driver Three', phone: '0917 555 0170', license: 'Professional', shift: 'morning', truckId: 'TRK-02' })
+  const added = api.service.state.drivers.find((d) => d.name === 'Demo Driver Three')
+  assert.equal(added.id, 'DRV-03')
+  assert.equal(api.service.state.idCounters.DRV, 3)
+  // A data cleanup first records the highest IDs ever issued (older data, like the seeded RES-402, has no counter yet)...
+  const counters = { ...api.service.state.idCounters, DRV: 3, RES: 402 }
+  await api.db.run("UPDATE settings SET value_json = ? WHERE key = 'idCounters'", [JSON.stringify(counters)])
+  // ...then removes every driver and resident straight from the database.
+  await api.db.run("DELETE FROM accounts WHERE role IN ('driver', 'resident')")
+  await api.db.run('UPDATE trucks SET driver_id = NULL')
+  await api.db.run('DELETE FROM drivers')
+  await api.db.run('DELETE FROM residents')
+  await api.db.run('DELETE FROM reports')
+  await api.db.run('DELETE FROM report_history')
+  await api.db.run('DELETE FROM notifications')
+  await api.service.replaceFromDatabase((d) => d)
+  assert.equal(api.service.state.drivers.length, 0)
+  assert.equal(api.service.state.residents.length, 0)
+  await run('driver/add', { name: 'New Driver One', phone: '0917 555 0171', license: 'Professional', shift: 'morning', truckId: 'TRK-01' })
+  const fresh1 = api.service.state.drivers[0]
+  assert.notEqual(fresh1.id, 'DRV-01', 'a deleted driver ID is not reissued')
+  assert.equal(fresh1.id, 'DRV-04')
+  const user = await api.service.register({ name: 'New Resident', phone: '0918 555 0101', street: 'Lot 1 Demo St', purok: 'Purok 1', password: 'demo-pass-1' })
+  assert.ok(Number(user.refId.split('-')[1]) > 402, `resident ${user.refId} is above the deleted RES-402`)
+  assert.equal(api.service.state.idCounters.RES, Number(user.refId.split('-')[1]))
+  await api.close()
+})
