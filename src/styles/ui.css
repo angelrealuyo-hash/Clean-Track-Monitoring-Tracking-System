@@ -248,6 +248,11 @@
   align-items: start;
 }
 
+/* Nothing selected yet: the list takes the full width. */
+.ct-split--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* minmax(0, 1fr), not 1fr: lets wide tables scroll inside their card
    instead of stretching the page sideways on phones. */
 @media (max-width: 1200px) {

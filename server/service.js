@@ -12,7 +12,8 @@
 import { dataReducer, currentRun, issueIds, usedResidentIds } from '../src/store/dataReducer.js'
 import { createInitialData } from '../src/store/initialData.js'
 import { viewFor } from '../src/store/view.js'
-import { computeSimulation, isCollectionStop, validateRoute } from '../src/services/trackingSimulation.js'
+import { computeSimulation, validateRoute } from '../src/services/trackingSimulation.js'
+import { checkProximity, officeAlertKey, proximityRecipients, residentAlertKey } from '../src/services/proximity.js'
 import { activeRunIdOf, collectionsOn, primaryTruckId, residentRouteId, routeOfTruck, routesOf, simulationOf, truckOfRoute, trucksOf } from '../src/store/fleet.js'
 import { pickupCancelledBy } from '../src/resident/data/phHolidays.js'
 import { storeActionImage, removeUnusedImages } from './uploads.js'
@@ -317,8 +318,7 @@ export async function createService(db) {
   }
 
   // ---------- Automatic notifications (in-app + email) ----------
-  // Remembered per truck, so each truck's messages and GPS log are separate.
-  const lastNearKey = new Map()
+  // Remembered per truck, so each truck's GPS log is separate.
   const lastStopKey = new Map()
 
   async function addAuto(payload) {
@@ -334,12 +334,97 @@ export async function createService(db) {
     }
   }
 
-  // Rule for "truck approaching" (explicit and simulation-based): when a
-  // truck's SIMULATED position starts driving to the FIRST pickup point of a
-  // purok, that purok gets one message per route run of that truck (one
-  // purok, one truck). It is never claimed to be real GPS.
   function tick(nowMs = Date.now()) {
     return queue.run(() => tickNow(nowMs))
+  }
+
+  // Only the "truck is near" check (run more often than the full tick, so an
+  // alert goes out soon after the simulated truck comes within range).
+  function checkProximityNow(nowMs = Date.now()) {
+    return queue.run(async () => {
+      if (!state) return
+      const today = todayISO(nowMs)
+      for (const { id: truckId } of trucksOf(state)) {
+        const found = simulateTruck(state, truckId, nowMs)
+        if (found) await alertNearbyResidents(truckId, found.route, found.sim, today)
+      }
+      kickEmail()
+    })
+  }
+
+  // "Garbage truck is near your area" (src/services/proximity.js). The NEXT
+  // collection stop decides WHO (residents of the route living in its purok);
+  // the SIMULATED truck position decides WHEN (within the alert distance).
+  // One alert per trip and area: the residents' message and the office's
+  // record are saved together, and their unique keys stop any repeat (also
+  // after a restart). Emails are queued afterwards, one unique event per
+  // resident; an email problem never undoes the in-app message.
+  async function alertNearbyResidents(truckId, route, sim, today) {
+    const truck = trucksOf(state).find((t) => t.id === truckId)
+    const runId = activeRunIdOf(state, truckId)
+    const run = runId ? (state.runs ?? []).find((r) => r.id === runId) ?? null : null
+    const check = checkProximity({ state, truck, route, sim, run, today })
+    if (!check.send) return
+    const { stop, purok, distanceM: metres } = check
+    const officeKey = officeAlertKey(run.id, purok)
+    if (state.notifications.some((n) => n.key === officeKey)) return // already sent this trip
+
+    const recipients = proximityRecipients(state, route.id, purok)
+    const driverName = run.driverName || (state.drivers ?? []).find((d) => d.id === truck.driverId)?.name || 'no driver recorded'
+    const names = recipients.slice(0, 10).map((r) => r.name).join(', ') + (recipients.length > 10 ? ` and ${recipients.length - 10} more` : '')
+    const emailable = recipients.filter((r) => r.email && r.prefs?.email)
+    let next = state
+    if (recipients.length)
+      next = dataReducer(next, {
+        type: 'notification/add',
+        payload: {
+          key: residentAlertKey(run.id, purok),
+          audience: 'resident',
+          zone: purok, // with kind 'proximity': only residents of this purok (selectors.js)
+          truckId,
+          routeId: route.id,
+          kind: 'proximity',
+          priority: 'high',
+          title: 'Garbage Truck is Near Your Area!',
+          body: `Your assigned garbage truck (${truckId}) is approaching your collection area (${purok}). Please prepare your garbage for collection. (Demo: simulated truck location, not real GPS.)`,
+          link: { label: 'See the truck', to: '/resident/track' },
+        },
+      })
+    next = dataReducer(next, {
+      type: 'notification/add',
+      payload: {
+        key: officeKey,
+        audience: 'admin',
+        truckId,
+        routeId: route.id,
+        kind: 'proximity',
+        priority: 'low',
+        title: `Truck alert sent: ${truckId} near ${purok}`,
+        body:
+          `${truckId} (${driverName}) came within ${metres} m of ${stop.name} (${purok}) on ${route.name}, trip ${run.id}. ` +
+          (recipients.length
+            ? `In-app message sent to ${recipients.length} resident(s): ${names}. Email: ${emailable.length} queued (results in the Email Log).`
+            : `No resident of this route lives in ${purok} (or all turned the alert off), so nobody was messaged.`) +
+          ' Simulated GPS (demo), not a real truck location.',
+        link: { label: 'Open Live Tracking', to: '/admin/live-tracking' },
+      },
+    })
+    await commit(next)
+
+    for (const r of emailable) {
+      try {
+        await queueEmail(db, {
+          eventKey: `near:${check.eventId}:${r.id}`,
+          to: r.email,
+          subject: 'CleanTrack: Garbage truck is near your area',
+          body: `Hello ${r.name},\n\nYour assigned garbage truck (${truckId}) is approaching your collection area (${purok}). Please prepare your garbage for collection.\n\nNote: this demo uses a SIMULATED truck location, not real GPS.\n\n— ${state.settings.barangayName || 'CleanTrack'}`,
+          relatedType: 'proximity',
+          relatedId: check.eventId,
+        })
+      } catch (err) {
+        console.error(`[CleanTrack] Could not queue a truck alert email (${err?.code ?? err?.name ?? 'error'}).`)
+      }
+    }
   }
 
   async function tickNow(nowMs) {
@@ -411,47 +496,12 @@ export async function createService(db) {
       }
     }
 
-    // Each truck approaching a purok (simulated), and its arrivals logged.
+    // Each truck nearing its next collection stop (simulated GPS), and its arrivals logged.
     for (const { id: truckId } of trucksOf(state)) {
       const found = simulateTruck(state, truckId, nowMs)
       if (!found) continue
       const { route, sim } = found
-      const stops = route.stops
-      const targetIndex = sim.waitingAt ? stops.findIndex((x) => x.id === sim.waitingAt) : sim.status === 'running' || sim.status === 'paused' ? sim.legIndex + 1 : -1
-      const target = targetIndex > 0 ? stops[targetIndex] : null
-      const prev = target ? stops.slice(0, targetIndex).filter(isCollectionStop).at(-1) : null
-      const purok = target && isCollectionStop(target) && prev?.purok !== target.purok ? target.purok : null
-      if (s.autoProximityAlerts && purok && sim.startedAt) {
-        const key = `near-${truckId}-${sim.startedAt}-${purok}`
-        if (key !== lastNearKey.get(truckId)) {
-          lastNearKey.set(truckId, key)
-          const added = await addAuto({
-            key,
-            audience: 'resident',
-            zone: purok,
-            truckId,
-            routeId: route.id,
-            kind: 'proximity',
-            priority: 'high',
-            title: 'The garbage truck is coming',
-            body: `Truck ${truckId} is on its way to ${purok}. Please put your garbage bags out now. (Demo: simulated truck location.)`,
-            link: { label: 'See the truck', to: '/resident/track' },
-          })
-          if (added)
-            await emailResidents(
-              // Residents of this truck's route (one purok, one truck).
-              (r) => residentRouteId(state, r) === route.id && r.prefs?.truckNearby,
-              (r) => ({
-                eventKey: `near:${truckId}:${sim.startedAt}:${purok}:${r.id}`,
-                to: r.email,
-                subject: 'CleanTrack: the garbage truck is coming',
-                body: `Hello ${r.name},\n\nGarbage truck ${truckId} is heading to ${purok}. Please put your garbage bags out now.\n\nNote: this demo uses a SIMULATED truck location, not real GPS.\n\n— ${s.barangayName || 'CleanTrack'}`,
-                relatedType: 'proximity',
-                relatedId: purok,
-              }),
-            )
-        }
-      }
+      await alertNearbyResidents(truckId, route, sim, today)
 
       // Log the simulated position when the truck reaches a stop (low frequency).
       if (sim.waitingAt) {
@@ -485,6 +535,7 @@ export async function createService(db) {
     register,
     snapshotFor,
     tick,
+    checkProximity: checkProximityNow,
     /** Jobs waiting or running in the queue. */
     get pending() {
       return queue.pending

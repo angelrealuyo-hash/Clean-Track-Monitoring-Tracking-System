@@ -78,6 +78,23 @@ export async function createApi({ db, tickMs = 15_000, limiter = createLoginLimi
   // or runs. Cleared by close().
   let ticking = false
   const timer = tickMs ? setInterval(() => safeTick(), tickMs) : null
+  // The "truck is near" check also runs on its own, every 3 s at most, so an
+  // alert goes out soon after the simulated truck comes within range (the
+  // full tick above may be 15 s apart). Off when the background job is off.
+  const PROXIMITY_MS = 3000
+  let checkingNear = false
+  const nearTimer = tickMs > PROXIMITY_MS ? setInterval(() => safeNearCheck(), PROXIMITY_MS) : null
+  async function safeNearCheck() {
+    if (checkingNear || ticking) return
+    checkingNear = true
+    try {
+      await service.checkProximity()
+    } catch (err) {
+      console.error('CleanTrack truck alert check failed:', describeError(err))
+    } finally {
+      checkingNear = false
+    }
+  }
   async function safeTick() {
     if (ticking) return
     ticking = true
@@ -302,6 +319,7 @@ export async function createApi({ db, tickMs = 15_000, limiter = createLoginLimi
     /** Stops the background job, waits for queued work, and closes a database opened by createApi. */
     async close() {
       if (timer) clearInterval(timer)
+      if (nearTimer) clearInterval(nearTimer)
       await service.idle()
       if (ownsDb) await db.close()
     },

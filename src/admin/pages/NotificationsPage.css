@@ -100,6 +100,40 @@
   gap: 4px;
 }
 
+/* Broadcast "Send to": all residents, one purok or one route. */
+.broadcast-target {
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.broadcast-target__options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.broadcast-target .ct-option input:disabled + svg,
+.broadcast-target .ct-option:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.broadcast-reach {
+  margin: -4px 0 14px;
+  padding: 8px 12px;
+  border-radius: var(--ct-radius-sm);
+  background: var(--ct-green-50);
+  font-size: 13px;
+}
+
+@media (max-width: 620px) {
+  .broadcast-target__options {
+    grid-template-columns: 1fr;
+  }
+}
+
 .broadcast-channels {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -117,4 +151,22 @@
   max-height: 220px;
   object-fit: cover;
   border-radius: 6px;
+}
+
+/* Truck alert: email result per recipient. */
+.notif-delivery {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.notif-delivery li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }

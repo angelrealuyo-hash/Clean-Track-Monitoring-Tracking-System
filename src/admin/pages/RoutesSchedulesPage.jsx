@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import ScheduleExceptionsCard from '../components/routes/ScheduleExceptionsCard.jsx'
 import { Link } from 'react-router-dom'
-import { ArrowDown, ArrowUp, CalendarDays, ChevronDown, ChevronUp, Clock, MapPin, MapPinPlus, Package, Pencil, Route as RouteIcon, Trash2, Truck, TriangleAlert } from 'lucide-react'
+import { ArrowDown, ArrowUp, CalendarDays, ChevronDown, ChevronUp, Flag, MapPin, MapPinPlus, Package, Pencil, Route as RouteIcon, Trash2, Truck, TriangleAlert, Users } from 'lucide-react'
 import PageHeader from '../components/PageHeader.jsx'
 import StatCard from '../components/StatCard.jsx'
 import DetailPanel, { DetailSection } from '../components/DetailPanel.jsx'
@@ -11,19 +11,22 @@ import AddStopModal from '../components/routes/AddStopModal.jsx'
 import AddRouteModal from '../components/routes/AddRouteModal.jsx'
 import RouteSchedulesCard from '../components/routes/RouteSchedulesCard.jsx'
 import ConfirmModal from '../../components/ConfirmModal.jsx'
-import { stopStatusMeta } from '../../store/selectors.js'
+import { driverStatusMeta } from '../../store/selectors.js'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import { useData } from '../../store/dataContext.js'
 import { useTracking } from '../../tracking/trackingContext.js'
 import { useToast } from '../../components/toast/toastContext.js'
-import { STATUS_LABELS, STATUS_TONES, isCollectionStop } from '../../services/trackingSimulation.js'
+import { isCollectionStop } from '../../services/trackingSimulation.js'
 import { barangay } from '../../data/barangay.js'
 import { todayName } from '../../utils/format.js'
-import { purokTakenBy, residentsOfRoute, routeById, routeDays, routeDaysLabel, truckOfRoute } from '../../store/fleet.js'
+import { purokTakenBy, residentsServedBy, routeById, routeDays, routeDaysLabel, scheduleLines, shortDaysLabel, truckOfRoute } from '../../store/fleet.js'
+import { SHIFTS } from '../../data/personnel.js'
 import '../components/AdminPage.css'
 import './RoutesSchedulesPage.css'
 
-const STOPS_PREVIEW = 5
+// Short routes list every stop (the whole driving order at a glance); only
+// long ones start collapsed.
+const STOPS_PREVIEW = 15
 
 // PDF pages 21-24. The barangay's collection routes (six in Barangay
 // Hagonoy), each with its own dedicated truck, stops and collection schedules.
@@ -39,21 +42,21 @@ export default function RoutesSchedulesPage() {
   const route = routeById(data, routeId) ?? data.route
   const truck = truckOfRoute(data, route.id)
   const driver = truck ? drivers.find((d) => d.id === truck.driverId) : null
-  // Live (simulated) progress belongs to the viewing truck; other routes show none.
+  // The running demo truck (only the viewing truck's): edits restart it from the depot.
   const live = Boolean(truck) && truck.id === data.truck?.id
   const sim = live ? tracking.state : { status: 'idle' }
-  const progress = live ? tracking.progress : null
   const pickRoute = (id) => {
     setRouteId(id)
     const owner = truckOfRoute(data, id)
     if (owner) setViewingTruck(owner.id)
   }
-  const residentCount = residentsOfRoute(data, route.id).length
+  // Counted like the route's messages: chose it, or no route yet but live in its purok.
+  const served = residentsServedBy(data, route.id)
+  const schedules = scheduleLines(route)
   const collectionStops = route.stops.filter(isCollectionStop)
   const totalHouseholds = collectionStops.reduce((n, s) => n + s.households, 0)
   const puroks = [...new Set(collectionStops.map((s) => s.purok))]
   const days = routeDays(route)
-  const collectionDays = days.length
   const simRunning = sim.status === 'running' || sim.status === 'paused'
   const today = todayName()
   const close = () => setModal(null)
@@ -87,8 +90,9 @@ export default function RoutesSchedulesPage() {
   // Show the first few stops and only the collection days at first; each
   // card's own "Show All" lists every stop or every day of the week.
   const [showAll, setShowAll] = useState({ stops: false, days: false })
-  const shownStops = showAll.stops ? route.stops : route.stops.slice(0, STOPS_PREVIEW)
-  const canExpand = { stops: route.stops.length > STOPS_PREVIEW }
+  // Collapsed: the first pickup points and the end depot, so the loop stays visible.
+  const shownStops = showAll.stops || route.stops.length <= STOPS_PREVIEW + 2 ? route.stops : [...route.stops.slice(0, STOPS_PREVIEW + 1), route.stops.at(-1)]
+  const canExpand = { stops: route.stops.length > STOPS_PREVIEW + 2 }
   const flip = (key) => setShowAll((v) => ({ ...v, [key]: !v[key] }))
 
 
@@ -139,17 +143,21 @@ export default function RoutesSchedulesPage() {
       ) : (
       <>
       <section className="ct-stats" aria-label="Route summary">
-        <StatCard label="Collection Stops" icon={MapPin} value={collectionStops.length} unit="stops">
-          <span>Covering {puroks.join(', ')}</span>
+        <StatCard label="Pickup Points" icon={MapPin} value={collectionStops.length} unit="points">
+          <span>{puroks.length ? `In ${puroks.join(', ')}` : 'No pickup points yet'}</span>
         </StatCard>
-        <StatCard label="Households Served" icon={Package} value={totalHouseholds} unit="households">
-          <span>Sum of all stops</span>
+        <StatCard label="Households" icon={Package} value={totalHouseholds} unit="households">
+          <span>Sum of all pickup points</span>
         </StatCard>
-        <StatCard label="Daily Start" icon={Clock} value={route.startTime} highlight>
-          <span>Departs {route.stops[0]?.name}</span>
+        <StatCard label="Residents Served" icon={Users} value={served.all.length} unit="residents" highlight>
+          <span>
+            {served.chose.length} chose this route · {served.byPurok.length} by purok
+          </span>
         </StatCard>
-        <StatCard label="Collection Days" icon={CalendarDays} value={collectionDays} unit="days / week">
-          <span>{routeDaysLabel(route)} · today {days.includes(today) ? 'is a collection day' : 'no collection'}</span>
+        <StatCard label="Collection Days" icon={CalendarDays} value={days.length === 7 ? 'Daily' : days.length} unit={days.length === 7 ? '' : 'days / week'}>
+          <span>
+            {days.length === 7 ? 'Every day' : days.length ? shortDaysLabel(days) : routeDaysLabel(route)} · today {days.includes(today) ? 'is a collection day' : 'no collection'}
+          </span>
         </StatCard>
       </section>
 
@@ -159,14 +167,11 @@ export default function RoutesSchedulesPage() {
             <div className="ct-card__header">
               <div>
                 <h2>Collection Stops Sequence</h2>
-                <p>Driving order for {truck ? truck.id : 'this route (no truck yet)'}. Depots stay first and last.</p>
+                <p>The truck&apos;s driving order, from the depot and back.</p>
               </div>
               <button type="button" className="ct-btn ct-btn--soft routes-add" onClick={() => setModal({ type: 'add' })}>
                 <MapPinPlus size={15} /> Add Pickup Point
               </button>
-              {!route.coordinatesVerified && (
-                <StatusBadge tone="amber">Demo coordinates</StatusBadge>
-              )}
             </div>
             <div className="ct-card__body">
               <div className="ct-table-wrap">
@@ -174,75 +179,79 @@ export default function RoutesSchedulesPage() {
                   <thead>
                     <tr>
                       <th>#</th>
-                      <th>Stop</th>
+                      <th>Pickup Point</th>
                       <th>Purok</th>
                       <th>Households</th>
-                      <th>Today</th>
-                      <th className="is-right">Edit</th>
+                      <th className="is-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {shownStops.map((stop, i) => {
-                      const st = progress ? progress.statusOf(stop) : 'pending'
+                    {shownStops.map((stop) => {
+                      const i = route.stops.indexOf(stop) // position on the route (not in the shortened list)
+                      const editBtn = (
+                        <button
+                          type="button"
+                          className="ct-icon-btn"
+                          aria-label={`Edit ${stop.name}`}
+                          onClick={() => setModal({ type: 'stop', stop, number: i })}
+                        >
+                          <Pencil size={16} />
+                        </button>
+                      )
+                      if (!isCollectionStop(stop)) {
+                        const end = i > 0
+                        return (
+                          <tr key={stop.id} className="routes-depot">
+                            <td>
+                              <Flag size={14} aria-hidden="true" />
+                            </td>
+                            <td colSpan={3}>
+                              <span className="routes-depot__label">{end ? 'End' : 'Start'}</span> <strong>{stop.name}</strong>
+                            </td>
+                            <td>
+                              <div className="ct-table__actions">{editBtn}</div>
+                            </td>
+                          </tr>
+                        )
+                      }
                       return (
                         <tr key={stop.id}>
-                          <td className="ct-mono">{i + 1}</td>
+                          <td className="ct-mono">{i}</td>
                           <td>
                             <strong>{stop.name}</strong>
-                            <small className="ct-mono">{stop.id}</small>
                           </td>
                           <td>{stop.purok}</td>
-                          <td>{isCollectionStop(stop) ? stop.households : '—'}</td>
-                          <td>
-                            {st === 'depot' ? (
-                              <span className="ct-tag">Depot</span>
-                            ) : (
-                              <StatusBadge tone={stopStatusMeta[st].tone}>{stopStatusMeta[st].label}</StatusBadge>
-                            )}
-                          </td>
+                          <td>{stop.households}</td>
                           <td>
                             <div className="ct-table__actions">
-                              {isCollectionStop(stop) && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="ct-icon-btn"
-                                    aria-label={`Move ${stop.name} up`}
-                                    disabled={i <= 1}
-                                    onClick={() => dispatch({ type: 'route/moveStop', payload: { id: stop.id, dir: -1 } })}
-                                  >
-                                    <ArrowUp size={16} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="ct-icon-btn"
-                                    aria-label={`Move ${stop.name} down`}
-                                    disabled={i >= route.stops.length - 2}
-                                    onClick={() => dispatch({ type: 'route/moveStop', payload: { id: stop.id, dir: 1 } })}
-                                  >
-                                    <ArrowDown size={16} />
-                                  </button>
-                                </>
-                              )}
                               <button
                                 type="button"
                                 className="ct-icon-btn"
-                                aria-label={`Edit ${stop.name}`}
-                                onClick={() => setModal({ type: 'stop', stop, number: i + 1 })}
+                                aria-label={`Move ${stop.name} up`}
+                                disabled={i <= 1}
+                                onClick={() => dispatch({ type: 'route/moveStop', payload: { id: stop.id, dir: -1 } })}
                               >
-                                <Pencil size={16} />
+                                <ArrowUp size={16} />
                               </button>
-                              {isCollectionStop(stop) && (
-                                <button
-                                  type="button"
-                                  className="ct-icon-btn"
-                                  aria-label={`Remove ${stop.name}`}
-                                  disabled={collectionStops.length <= 1}
-                                  onClick={() => setModal({ type: 'remove', stop })}
-                                >
-                                  <Trash2 size={16} />
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                className="ct-icon-btn"
+                                aria-label={`Move ${stop.name} down`}
+                                disabled={i >= route.stops.length - 2}
+                                onClick={() => dispatch({ type: 'route/moveStop', payload: { id: stop.id, dir: 1 } })}
+                              >
+                                <ArrowDown size={16} />
+                              </button>
+                              {editBtn}
+                              <button
+                                type="button"
+                                className="ct-icon-btn"
+                                aria-label={`Remove ${stop.name}`}
+                                disabled={collectionStops.length <= 1}
+                                onClick={() => setModal({ type: 'remove', stop })}
+                              >
+                                <Trash2 size={16} />
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -253,9 +262,10 @@ export default function RoutesSchedulesPage() {
               </div>
             </div>
             <ShowAllFoot
-              shown={shownStops.length}
-              total={route.stops.length}
-              noun="stops (depots included)"
+              shown={shownStops.filter(isCollectionStop).length}
+              total={collectionStops.length}
+              noun="pickup points"
+              note={`${totalHouseholds} households`}
               expanded={showAll.stops}
               canExpand={canExpand.stops}
               onToggle={() => flip('stops')}
@@ -271,47 +281,44 @@ export default function RoutesSchedulesPage() {
         <DetailPanel
           icon={RouteIcon}
           title={route.name}
-          subtitle={<span className="ct-mono">{route.id}</span>}
-          badge={<StatusBadge tone={STATUS_TONES[sim.status]}>{STATUS_LABELS[sim.status]}</StatusBadge>}
+          subtitle={route.shortName ? `Short name: ${route.shortName}` : 'Route details'}
           footer={
             <>
               <button type="button" className="ct-btn ct-btn--secondary" onClick={() => setModal({ type: 'route' })}>
                 <Pencil size={15} /> Edit Route
               </button>
-              <Link to="/admin/live-tracking" className="ct-btn ct-btn--primary">
-                <MapPin size={15} /> View on Map
-              </Link>
+              {truck && (
+                <Link to="/admin/live-tracking" className="ct-btn ct-btn--primary">
+                  <MapPin size={15} /> View on Map
+                </Link>
+              )}
             </>
           }
         >
           <DetailSection icon={RouteIcon} title="Route Overview">
             <div>
-              <small>Collection Area</small>
+              <small>Puroks Covered</small>
               <p>
-                <strong>
-                  {puroks.join(', ')}
-                </strong>
+                <strong>{puroks.length ? puroks.join(', ') : 'No pickup points yet'}</strong>
               </p>
             </div>
             <div>
-              <small>Shift Timetable</small>
-              <p>
-                <strong>Starts {route.startTime}</strong> · {collectionDays} collection days per week
-              </p>
-            </div>
-            <div>
-              <small>Map Coordinates</small>
-              <p>
-                {route.coordinatesVerified ? (
-                  <StatusBadge tone="green">Verified</StatusBadge>
-                ) : (
-                  <StatusBadge tone="amber">Demo only, not verified</StatusBadge>
-                )}
-              </p>
+              <small>Collection Schedule</small>
+              {schedules.length ? (
+                <ul className="routes-schedule-lines">
+                  {schedules.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p>
+                  <em>No active schedule yet. Add one under Collection Schedules.</em>
+                </p>
+              )}
             </div>
           </DetailSection>
 
-          <DetailSection icon={Truck} title="Assigned Fleet">
+          <DetailSection icon={Truck} title="Truck & Driver">
             <label className="ct-field routes-truck" htmlFor="rt-truck">
               <span className="ct-label">Truck for this route</span>
               <select id="rt-truck" className="ct-input" value={truck?.id ?? ''} onChange={(e) => assignTruck(e.target.value)} disabled={assigning}>
@@ -327,36 +334,39 @@ export default function RoutesSchedulesPage() {
                   )
                 })}
               </select>
-              <span className="ct-field__hint">One truck per route. A truck already on another route is shown but cannot be picked.</span>
+              <span className="ct-field__hint">One truck per route. A truck already on another route cannot be picked.</span>
             </label>
-            <dl className="ct-kv">
-              <dt>Vehicle</dt>
-              <dd>{truck ? `${truck.id} · ${truck.plateNumber}` : 'No truck yet'}</dd>
-              <dt>Driver</dt>
-              <dd>{driver?.name ?? 'Unassigned'}</dd>
-              <dt>Residents</dt>
-              <dd>{residentCount} chose this route</dd>
-            </dl>
+            {truck && (
+              <div className="routes-driver">
+                <small>Driver on duty</small>
+                {driver ? (
+                  <>
+                    <p>
+                      <strong>{driver.name}</strong>
+                    </p>
+                    <p className="routes-driver__meta">
+                      {driver.shift && SHIFTS[driver.shift] ? SHIFTS[driver.shift].label : 'No shift'}
+                      {driverStatusMeta[driver.status] && <StatusBadge tone={driverStatusMeta[driver.status].tone}>{driverStatusMeta[driver.status].label}</StatusBadge>}
+                    </p>
+                  </>
+                ) : (
+                  <p>Unassigned</p>
+                )}
+              </div>
+            )}
             <p>
               <Link to="/admin/truck">{truck ? 'Change the driver in Truck Management →' : 'Truck details in Truck Management →'}</Link>
             </p>
-            {!truck && residentCount === 0 && (
-              <button type="button" className="ct-btn ct-btn--danger" onClick={() => setModal({ type: 'deleteRoute' })}>
-                <Trash2 size={15} /> Delete Route
-              </button>
-            )}
           </DetailSection>
 
-          <DetailSection icon={MapPin} title="Collection Progress (simulated)">
-            <div className="routes-progress">
-              <span>
-                {progress?.collected ?? 0} of {progress?.total ?? 0} stops
-              </span>
-              <strong>{progress?.percent ?? 0}%</strong>
-            </div>
-            <div className="ct-progress">
-              <span style={{ width: `${progress?.percent ?? 0}%` }} />
-            </div>
+          <DetailSection icon={Users} title="Residents">
+            <p>
+              <strong>{served.all.length}</strong> {served.all.length === 1 ? 'resident gets' : 'residents get'} this route&apos;s reminders and
+              broadcasts.
+            </p>
+            <small className="routes-residents-note">
+              {served.chose.length} chose this route · {served.byPurok.length} not chosen yet, matched by purok
+            </small>
           </DetailSection>
 
           {!driver && (
@@ -373,6 +383,8 @@ export default function RoutesSchedulesPage() {
         <EditRouteModal
           route={route}
           simRunning={simRunning}
+          deleteBlock={truck ? `it is assigned to ${truck.id}. Set the truck to "No truck" first.` : served.chose.length ? `${served.chose.length} resident(s) chose this route.` : null}
+          onDelete={() => setModal({ type: 'deleteRoute' })}
           onClose={close}
           onSave={(patch) => {
             dispatch({ type: 'route/update', payload: { ...patch, routeId: route.id } }).then((res) => {
@@ -396,7 +408,7 @@ export default function RoutesSchedulesPage() {
           onSave={(patch, { moveEndDepot } = {}) => {
             dispatch({ type: 'route/updateStop', payload: { id: modal.stop.id, patch, moveEndDepot } }).then((res) => {
               if (!res.ok) return
-              toast(`Stop ${modal.number} saved`)
+              toast(`${modal.stop.name} saved`)
               close()
             })
           }}

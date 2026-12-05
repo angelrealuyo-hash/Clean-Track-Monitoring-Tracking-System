@@ -3,6 +3,7 @@ import Modal from '../../components/Modal.jsx'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import { useTracking } from '../../tracking/trackingContext.js'
 import { SIMULATION_LABEL } from '../../services/trackingSimulation.js'
+import { firstStartTime } from '../../store/fleet.js'
 import './RouteProgressModal.css'
 
 const stopText = {
@@ -28,7 +29,8 @@ export default function RouteProgressModal({ truckId, onClose }) {
       }
     >
       <p className="route-modal__sub">
-        {route.name} · starts {route.startTime}
+        {route.name}
+        {firstStartTime(route) ? ` · first collection ${firstStartTime(route)}` : ''}
       </p>
 
       <div className="route-modal__stats">

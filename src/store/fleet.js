@@ -151,6 +151,43 @@ export function residentRouteId(state, resident) {
   return truckForPurok(state, resident.purok)?.routeId ?? null
 }
 
+/**
+ * The residents a route serves, counted the same way its messages are sent
+ * (residentRouteId): those who chose it, plus those who have not chosen a route
+ * yet but live in a purok it collects from.
+ * Returns { all, chose, byPurok } (arrays of residents).
+ */
+export function residentsServedBy(state, routeId) {
+  const all = routeId ? (state.residents ?? []).filter((r) => residentRouteId(state, r) === routeId) : []
+  const chose = all.filter((r) => r.routeId === routeId)
+  return { all, chose, byPurok: all.filter((r) => r.routeId !== routeId) }
+}
+
+/** Days in a short form: 'Daily', 'Weekdays', or 'Mon, Wed, Fri'. */
+export function shortDaysLabel(days) {
+  const ordered = orderDays(days)
+  if (ordered.length === 7) return 'Daily'
+  if (ordered.length === 5 && !ordered.includes('Saturday') && !ordered.includes('Sunday')) return 'Weekdays'
+  return ordered.map((d) => d.slice(0, 3)).join(', ')
+}
+
+/**
+ * The route's active schedules, one line each, earliest first:
+ * ['Daily · 08:00 AM - 01:00 PM', 'Mon, Wed, Fri · From 12:00 PM']. None = [].
+ */
+export function scheduleLines(route) {
+  return schedulesOf(route)
+    .filter((x) => x.active !== false)
+    .sort((a, b) => minutesOf(a.startTime) - minutesOf(b.startTime))
+    .map((x) => `${shortDaysLabel(x.days)} · ${windowOf(x)}`)
+}
+
+/** Earliest start time among the route's active schedules ('04:00 AM'), or null. */
+export function firstStartTime(route) {
+  const times = schedulesOf(route).filter((x) => x.active !== false).map((x) => x.startTime)
+  return times.sort((a, b) => minutesOf(a) - minutesOf(b))[0] ?? null
+}
+
 /** Everything recorded for one route (office views and future route screens). */
 export function routeRecords(state, routeId) {
   return {

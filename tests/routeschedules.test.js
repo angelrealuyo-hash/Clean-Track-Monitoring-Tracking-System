@@ -120,6 +120,16 @@ test('schedule validation: invalid input, unknown references, another route, cla
   const clash = await add({ days: ['Wednesday'], startTime: '04:00 AM' })
   assert.equal(clash.status, 409, 'same start time on the same day')
   assert.match(clash.json.error, /already has a 04:00 AM collection on Wednesday/)
+  // Overlapping windows are refused too, not only the same start time
+  // (route 2 has Tuesday/Thursday 06:00 AM - 09:00 AM).
+  const inside = await add({ routeId: ids.rt2, days: ['Tuesday'], startTime: '08:00 AM' })
+  assert.equal(inside.status, 409, 'a start inside another window')
+  assert.match(inside.json.error, /overlaps .*06:00 AM - 09:00 AM collection on Tuesday/)
+  assert.equal((await add({ routeId: ids.rt2, days: ['Thursday'], startTime: '05:00 AM', endTime: '07:00 AM' })).status, 409, 'windows overlap')
+  assert.equal((await add({ routeId: ids.rt2, days: ['Wednesday'], startTime: '08:00 AM' })).status, 200, 'other days do not clash')
+  const after = await add({ routeId: ids.rt2, days: ['Tuesday'], startTime: '09:00 AM', endTime: '10:00 AM' })
+  assert.equal(after.status, 200, 'a window that starts when the other ends is allowed')
+  for (const x of route(after.json.data, ids.rt2).schedules.filter((x) => x.id !== ids.rt2Sched)) await ok(act(adm, 'route/deleteSchedule', { id: x.id, routeId: ids.rt2 }), 'clean up')
 
   assert.equal((await act(adm, 'route/updateSchedule', { id: 'SCH-99', patch: { label: 'x' } })).status, 404, 'unknown schedule')
   const other = await act(adm, 'route/updateSchedule', { id: ids.early, routeId: ids.rt2, patch: { label: 'x' } })
@@ -264,12 +274,13 @@ test('reports, answers and messages carry the route, truck and trip', async () =
   const benReport = (await ok(act(ben, 'report/add', { category: 'other', location: 'Lot 1 Test St' }), 'ben report')).reports[0]
   assert.deepEqual([benReport.routeId, benReport.truckId, benReport.runId], [null, null, null])
 
-  // "Truck is coming" records the truck's route.
+  // "Truck is near" needs an active collection session: today's trips on this
+  // route have ended, so a moving demo truck alone sends nothing
+  // (tests/proximity.test.js covers the alerts and their route links).
   await ok(act(await driver(), 'sim/start', {}), 'sim')
   await api.service.tick()
   const s = await state(adm)
-  const near = s.notifications.find((n) => n.kind === 'proximity')
-  assert.equal(near.routeId, 'RT-01')
+  assert.equal(s.notifications.filter((n) => n.kind === 'proximity').length, 0, 'no session, no alert')
   const rec = routeRecords(s, 'RT-01')
   assert.ok(rec.reports.length === 1 && rec.feedback.length === 1 && rec.notifications.length >= 1 && rec.runs.length === 3 && rec.residents.length === 1)
 })

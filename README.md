@@ -199,7 +199,10 @@ it as locked.
   pickup point until it is recorded, and is labelled **SIMULATED GPS — DEMO MODE** everywhere. Position is calculated
   from saved controls + clock, so all screens agree. Key positions are saved in `location_history` (source `SIMULATED`).
 - **Notifications** (in-app, per-person read state): report updates, broadcasts, a daily pickup reminder, and
-  "truck is coming" when the **simulated** truck heads to the first pickup point of a purok (once per route run).
+  "Garbage Truck is Near Your Area!" (`src/services/proximity.js`): during an active collection trip, when the
+  **simulated** truck comes within the alert distance (Settings, default 500 m) of its next unrecorded pickup point,
+  the route's residents living in that stop's purok are told once per trip (in-app + email; office record in the
+  Notifications feed, checked every 3 s by the server).
   Matching emails go to residents who gave an email and allow email; every attempt is in **Notifications → Email Log**.
 
 ### Driver app (3 tabs: Home, My Route, Profile)

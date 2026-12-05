@@ -39,7 +39,7 @@ export default function EditStopModal({ stop, number, route, puroks, mapCenter, 
 
   return (
     <Modal
-      title={`Edit Stop ${number}`}
+      title={depot ? `Edit ${stop.name}` : `Edit Stop ${number}`}
       subtitle={depot ? 'Depot (start/end point)' : 'Collection stop'}
       icon={MapPin}
       size="lg"

@@ -54,7 +54,7 @@ test('old routes are deleted the safe way; history stays exactly as it was', asy
   adm = await login('admin', 'admin@cleantrack.gov', 'SuperAdmin#2025')
   drv = await login('driver', 'driver.ortiz@cleantrack.ph', 'driver123')
   // History on the demo route: a run (left open, like the stale live run) and a route message.
-  let s = await ok(act(adm, 'route/addSchedule', { routeId: 'RT-01', days: ['Wednesday'], startTime: '08:00 AM', endTime: '10:00 AM' }), 'schedule')
+  let s = await ok(act(adm, 'route/addSchedule', { routeId: 'RT-01', days: ['Wednesday'], startTime: '11:00 AM', endTime: '12:00 PM' }), 'schedule')
   const oldScheduleId = s.routes[0].schedules[0].id
   s = await ok(act(drv, 'run/start', {}), 'start run')
   assert.equal(s.runs[0].scheduleId, oldScheduleId, 'the run refers to its schedule')

@@ -54,7 +54,7 @@ a demo database are demo activity, not barangay operations.
   refuses a save if another server changed the data first (HTTP 409). On PostgreSQL only one server can run per
   database: the running server holds a session advisory lock and a second one refuses to start.
 - **Background job** (every 15 s; `CLEANTRACK_TICK_MS`, `0` = off): pickup reminders, Pick Up Checks,
-  "truck is coming" alerts and simulated GPS log points (only for routes with schedules / a running simulation),
+  "truck is near" alerts (500 m from the next stop, active trips only) and simulated GPS log points (only for routes with schedules / a running simulation),
   and the email queue (only with SMTP). Cleared on shutdown; never started twice by one server.
 
 ## 4. Data and database
@@ -102,7 +102,7 @@ schedule per day, one open trip per truck, unique account email/phone per role.
   to `location_history` with source `SIMULATED`.
 - **Notifications** are in-app with per-person read state:
   - report status updates and office broadcasts (to all, one purok or one route);
-  - automatic pickup reminders, the Pick Up Check, and "truck is coming" (simulated);
+  - automatic pickup reminders, the Pick Up Check, and "truck is near" (simulated GPS, within 500 m of the next stop);
   - emails are queued and logged honestly ("not configured" without SMTP).
 - **Reports**: residents report problems (with optional photo), the office replies and updates the status, and
   every change is kept in `report_history`. Analytics count only driver/office-confirmed pickups as collected;

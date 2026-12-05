@@ -282,8 +282,6 @@ function DashboardPageContent() {
               <dd>
                 {truck.id} · {driver?.name ?? 'Unassigned'}
               </dd>
-              <dt>Start time</dt>
-              <dd>{route.startTime}</dd>
               <dt>Today&apos;s collection</dt>
               <dd>
                 {todays.length && !suspended

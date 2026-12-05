@@ -20,7 +20,8 @@ import StatCard from '../components/StatCard.jsx'
 import DetailPanel, { DetailSection } from '../components/DetailPanel.jsx'
 import NotifyResidentsModal from '../components/NotifyResidentsModal.jsx'
 import EmailLogCard from '../components/EmailLogCard.jsx'
-import { useEmailLog } from '../components/useEmailLog.js'
+import { emailStatusMeta, useEmailLog } from '../components/useEmailLog.js'
+import { eventIdOfOfficeAlert } from '../../services/proximity.js'
 import StatusBadge from '../../components/StatusBadge.jsx'
 import { useData } from '../../store/dataContext.js'
 import { useToast } from '../../components/toast/toastContext.js'
@@ -55,7 +56,7 @@ export default function NotificationsPage() {
   const [onlyUnread, setOnlyUnread] = useState(false)
   // ?id=N-001 (from the top-bar notification dropdown) opens that notification.
   const linkedId = params.get('id')
-  const [selectedId, setSelectedId] = useState(() => (feed.some((n) => n.id === linkedId) ? linkedId : (feed[0]?.id ?? null)))
+  const [selectedId, setSelectedId] = useState(() => (feed.some((n) => n.id === linkedId) ? linkedId : null))
   const [shownLinkedId, setShownLinkedId] = useState(linkedId)
   if (linkedId !== shownLinkedId) {
     setShownLinkedId(linkedId)
@@ -118,7 +119,7 @@ export default function NotificationsPage() {
       </section>
 
       {tab === 'feed' ? (
-        <div className="ct-split">
+        <div className={selected ? 'ct-split' : 'ct-split ct-split--single'}>
           <article className="ct-card">
             <div className="ct-card__header">
               <div>
@@ -215,13 +216,29 @@ export default function NotificationsPage() {
                 <p>{selected.body}</p>
                 {selected.photo && <AuthImage className="notif-photo" src={selected.photo} alt="Photo sent with this alert" />}
               </DetailSection>
+              {eventIdOfOfficeAlert(selected) && (
+                <DetailSection title="Email delivery">
+                  {(() => {
+                    const rows = emailLog.entries.filter((e) => e.related_type === 'proximity' && e.related_id === eventIdOfOfficeAlert(selected))
+                    if (!rows.length) return <p>No email for this alert (no recipient has an email address that allows email).</p>
+                    return (
+                      <ul className="notif-delivery">
+                        {rows.map((e) => (
+                          <li key={e.id}>
+                            <span>{e.recipient}</span>
+                            <StatusBadge tone={emailStatusMeta[e.status]?.tone ?? 'gray'}>{emailStatusMeta[e.status]?.label ?? e.status}</StatusBadge>
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  })()}
+                </DetailSection>
+              )}
               <DetailSection title="Status">
                 <p>{selected.read ? 'Read' : 'Unread'}</p>
               </DetailSection>
             </DetailPanel>
-          ) : (
-            <div className="ct-card ct-empty">Select a notification to see details.</div>
-          )}
+          ) : null}
         </div>
       ) : tab === 'outbox' ? (
         <article className="ct-card">
@@ -292,10 +309,10 @@ export default function NotificationsPage() {
       {composeOpen && (
         <NotifyResidentsModal
           onClose={() => setComposeOpen(false)}
-          onSend={(broadcast) => {
+          onSend={(broadcast, recipientLabel) => {
             dispatch({ type: 'broadcast/add', payload: broadcast }).then((res) => {
               if (!res.ok) return
-              toast(`Broadcast sent to ${broadcast.zone}`)
+              toast(`Broadcast sent to ${recipientLabel}`)
               setComposeOpen(false)
               setTab('outbox')
             })

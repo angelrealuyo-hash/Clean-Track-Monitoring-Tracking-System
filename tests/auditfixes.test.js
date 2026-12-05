@@ -85,3 +85,15 @@ test('a route short name is optional when editing; screens fall back to the rout
   assert.equal((await act(admin, 'route/update', { routeId: route.id, name: route.name, shortName: 'x'.repeat(41), startTime: route.startTime })).status, 400)
   assert.equal((await act(admin, 'route/update', { routeId: route.id, name: route.name, shortName: 'Purok Loop', startTime: route.startTime })).status, 200)
 })
+
+test('a route can be renamed without a start time (collection times come from its schedules)', async () => {
+  const admin = (await login('admin', 'admin@cleantrack.gov', 'SuperAdmin#2025')).json.token
+  const route = (await call('/state', { token: admin })).json.data.routes[0]
+  const res = await act(admin, 'route/update', { routeId: route.id, name: 'Renamed Route', shortName: '' })
+  assert.equal(res.status, 200, JSON.stringify(res.json))
+  const saved = res.json.data.routes.find((r) => r.id === route.id)
+  assert.equal(saved.name, 'Renamed Route')
+  assert.equal(saved.startTime, route.startTime, 'not sent: the saved start time stays')
+  assert.equal((await act(admin, 'route/update', { routeId: route.id, name: route.name, shortName: '', startTime: '' })).status, 200, 'empty clears it')
+  assert.equal((await act(admin, 'route/update', { routeId: route.id, name: route.name, shortName: '', startTime: 'noon' })).status, 400, 'an invalid time is still refused')
+})
