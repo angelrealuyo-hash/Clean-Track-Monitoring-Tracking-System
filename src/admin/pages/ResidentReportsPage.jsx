@@ -30,7 +30,7 @@ export default function ResidentReportsPage() {
   const [status, setStatus] = useState('all')
   const [category, setCategory] = useState('all')
   const [routeFilter, setRouteFilter] = useState('all') // 'all' | 'none' | routeId
-  const selectedId = params.get('id') ?? reports.find((r) => r.status !== 'resolved')?.id ?? reports[0]?.id
+  const selectedId = params.get('id') // details open only after a report is clicked
   const select = (id) => setParams(id ? { id } : {}, { replace: true })
   const [viewPhoto, setViewPhoto] = useState(null) // report whose photo is open in the large view
 
@@ -66,7 +66,7 @@ export default function ResidentReportsPage() {
         </StatCard>
       </section>
 
-      <div className="ct-split">
+      <div className={selected ? 'ct-split' : 'ct-split ct-split--single'}>
         <article className="ct-card">
           <div className="ct-toolbar">
             <div className="ct-input-group">
@@ -245,9 +245,7 @@ export default function ResidentReportsPage() {
               />
             </DetailSection>
           </DetailPanel>
-        ) : (
-          <div className="ct-card ct-empty">Select a report to see details.</div>
-        )}
+        ) : null}
       </div>
 
       {viewPhoto && (

@@ -11,6 +11,7 @@ import StatusBadge from '../../components/StatusBadge.jsx'
 import { useData } from '../../store/dataContext.js'
 import { useToast } from '../../components/toast/toastContext.js'
 import { defaultSettings } from '../../store/initialData.js'
+import { DEFAULT_PROXIMITY_M, MAX_PROXIMITY_M, MIN_PROXIMITY_M, proximityRadius } from '../../services/proximity.js'
 import { parseCoordinate } from '../../data/mapCenter.js'
 import { checkTextSettings, textSetting } from '../settingsForm.js'
 import '../components/AdminPage.css'
@@ -19,8 +20,8 @@ import './SettingsPage.css'
 const notificationToggles = [
   {
     key: 'autoProximityAlerts',
-    label: 'Truck Coming Alerts (in-app)',
-    hint: 'When the demo truck heads to a purok, residents there get a message in the Resident app.',
+    label: 'Truck Near Alerts',
+    hint: 'When the truck comes within the alert distance of its next pickup point, residents of that purok on the truck’s route get “Garbage Truck is Near Your Area!” once per trip (in-app, and by email if they allow it). Uses the simulated truck location.',
   },
   {
     key: 'autoPickupCheck',
@@ -29,8 +30,8 @@ const notificationToggles = [
   },
   {
     key: 'autoScheduleReminders',
-    label: 'Pickup Day Reminders (in-app)',
-    hint: 'On pickup days, residents get a “put your garbage bags out” message in the Resident app.',
+    label: 'Pickup Day Reminders',
+    hint: 'On pickup days, residents get a “put your garbage bags out” message in the Resident app (and by email if they allow it).',
   },
 ]
 
@@ -85,6 +86,10 @@ export default function SettingsPage() {
     const lng = parseCoordinate(center.lng, 180)
     const centerEmpty = !center.lat.trim() && !center.lng.trim()
     if (!centerEmpty && (lat === null || lng === null)) errs.mapCenter = 'Enter both: latitude -90 to 90 and longitude -180 to 180 (e.g. 14.123456 and 121.123456), or leave both empty.'
+    if ('proximityRadiusM' in draft) {
+      const m = draft.proximityRadiusM
+      if (!Number.isInteger(m) || m < MIN_PROXIMITY_M || m > MAX_PROXIMITY_M) errs.proximityRadiusM = `Enter a whole number from ${MIN_PROXIMITY_M} to ${MAX_PROXIMITY_M}.`
+    }
     setErrors(errs)
     if (Object.keys(errs).length) {
       toast('Please fix the highlighted fields', 'error')
@@ -270,7 +275,12 @@ export default function SettingsPage() {
         </p>
       </Section>
 
-      <Section icon={Bell} title="4. Automatic Resident Messages" subtitle="In-app messages only. No email or SMS provider is set up, so nothing is sent outside CleanTrack." tag="In-app">
+      <Section
+        icon={Bell}
+        title="4. Automatic Resident Messages"
+        subtitle="Always in the Resident app. Truck Near Alerts and Pickup Day Reminders are also emailed when the server has email set up (see Notifications → Email Log). No SMS."
+        tag="Automatic"
+      >
         <ul className="settings-toggles">
           {notificationToggles.map((t) => (
             <li key={t.key} className="settings-toggle">
@@ -282,6 +292,28 @@ export default function SettingsPage() {
                 <input type="checkbox" role="switch" aria-labelledby={`lbl-${t.key}`} checked={Boolean(draft[t.key] ?? defaultSettings[t.key])} onChange={set(t.key)} />
                 <span />
               </label>
+              {t.key === 'autoProximityAlerts' && (
+                <div className="settings-radius">
+                  <Field
+                    label="Alert distance (meters)"
+                    htmlFor="set-radius"
+                    error={errors.proximityRadiusM}
+                    hint={`${MIN_PROXIMITY_M} to ${MAX_PROXIMITY_M} m. Default ${DEFAULT_PROXIMITY_M} m.`}
+                  >
+                    <input
+                      id="set-radius"
+                      className="ct-input"
+                      type="number"
+                      min={MIN_PROXIMITY_M}
+                      max={MAX_PROXIMITY_M}
+                      step={50}
+                      value={draft.proximityRadiusM ?? proximityRadius(draft)}
+                      onChange={set('proximityRadiusM', (v) => (v === '' ? '' : Number(v)))}
+                      disabled={draft.autoProximityAlerts === false}
+                    />
+                  </Field>
+                </div>
+              )}
             </li>
           ))}
         </ul>

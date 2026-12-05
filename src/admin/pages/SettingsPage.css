@@ -98,6 +98,15 @@
   flex: 1 1 260px;
 }
 
+.settings-toggle > .settings-radius {
+  flex: 1 1 100%;
+}
+
+.settings-radius .ct-field {
+  max-width: 260px;
+  margin-bottom: 0;
+}
+
 .settings-toggle strong {
   font-size: 14px;
 }

@@ -5,6 +5,7 @@
 import { currentRun } from '../src/store/dataReducer.js'
 import { passwordProblem } from './security.js'
 import { isCollectionStop } from '../src/services/trackingSimulation.js'
+import { MAX_PROXIMITY_M, MIN_PROXIMITY_M } from '../src/services/proximity.js'
 import { userKeyOf } from '../src/store/view.js'
 import { normalizePhone } from '../src/utils/validate.js'
 import { reportCategories } from '../src/data/reports.js'
@@ -38,7 +39,9 @@ import {
   truckOfRoute,
   truckOfStop,
   findSchedule,
+  minutesOf,
   orderDays,
+  windowOf,
   residentsOfRoute,
   routeOfResident,
   schedulesOf,
@@ -218,14 +221,30 @@ function scheduleDetails(p, current = null) {
   return { label, days: orderDays(daysIn), startTime, endTime, active }
 }
 
-// The same route cannot have two active schedules starting at the same time on the same day.
+// The same route cannot have two active collections at the same time on the
+// same day: not the same start time, and not overlapping windows (e.g. a
+// 12:00 PM collection inside an 08:00 AM - 01:00 PM one). A schedule without
+// an end time is treated as its start time only. An end earlier than the start
+// runs past midnight (checked on the start day only).
+function scheduleSpan(x) {
+  const start = minutesOf(x.startTime)
+  if (!x.endTime) return [start, start + 1]
+  const end = minutesOf(x.endTime)
+  return [start, end > start ? end : end + 24 * 60]
+}
 function checkScheduleClash(route, candidate, exceptId = null) {
   if (!candidate.active) return
-  const clash = schedulesOf(route).find((x) => x.id !== exceptId && x.active !== false && x.startTime === candidate.startTime && x.days.some((d) => candidate.days.includes(d)))
-  if (clash) {
-    const days = clash.days.filter((d) => candidate.days.includes(d)).join(', ')
-    fail(`${route.name} already has a ${clash.startTime} collection on ${days}${clash.label ? ` (${clash.label})` : ''}.`, 409)
-  }
+  const [aStart, aEnd] = scheduleSpan(candidate)
+  const others = schedulesOf(route).filter((x) => x.id !== exceptId && x.active !== false && x.days.some((d) => candidate.days.includes(d)))
+  const sharedDays = (x) => x.days.filter((d) => candidate.days.includes(d)).join(', ')
+  const named = (x) => (x.label ? ` (${x.label})` : '')
+  const same = others.find((x) => x.startTime === candidate.startTime)
+  if (same) fail(`${route.name} already has a ${same.startTime} collection on ${sharedDays(same)}${named(same)}.`, 409)
+  const overlap = others.find((x) => {
+    const [bStart, bEnd] = scheduleSpan(x)
+    return aStart < bEnd && bStart < aEnd
+  })
+  if (overlap) fail(`This time overlaps ${route.name}'s ${windowOf(overlap)} collection on ${sharedDays(overlap)}${named(overlap)}. Change the time or the days.`, 409)
 }
 
 // A resident's route: an existing route, or null (not chosen). Never guessed.
@@ -543,9 +562,15 @@ export function prepareAction(state, user, action) {
       // No routeId: the first truck's route (older screens send none).
       const route = routeById(state, p.routeId ?? routeOfTruck(state, primaryTruckId(state))?.id ?? routesOf(state)[0]?.id)
       if (!route) fail('That route does not exist.', 404)
-      const start = str(p.startTime, 'Start time', { max: 8 })
-      if (!time12.test(start)) fail('Start time is not valid.')
-      return out({ routeId: route.id, name: str(p.name, 'Route name', { min: 3, max: 80 }), shortName: str(p.shortName ?? '', 'Short name', { min: 0, max: 40 }), startTime: start })
+      // The old "daily start time" is optional (collection times come from the
+      // route's schedules). Not sent: the saved value stays. Empty: cleared.
+      const patch = { routeId: route.id, name: str(p.name, 'Route name', { min: 3, max: 80 }), shortName: str(p.shortName ?? '', 'Short name', { min: 0, max: 40 }) }
+      if (p.startTime !== undefined && p.startTime !== null) {
+        const start = str(p.startTime, 'Start time', { min: 0, max: 8 })
+        if (start && !time12.test(start)) fail('Start time is not valid.')
+        patch.startTime = start
+      }
+      return out(patch)
     }
     case 'route/updateStop': {
       const route = routeOfStop(state, p.id)
@@ -928,6 +953,7 @@ export function prepareAction(state, user, action) {
       if ('completionTarget' in p) patch.completionTarget = int(p.completionTarget, 'Completion target', 50, 100)
       if ('simulationIntervalMs' in p) patch.simulationIntervalMs = Number(oneOf(Number(p.simulationIntervalMs), [1000, 2000, 5000], 'Update interval'))
       if ('autoProximityAlerts' in p) patch.autoProximityAlerts = Boolean(p.autoProximityAlerts)
+      if ('proximityRadiusM' in p) patch.proximityRadiusM = int(p.proximityRadiusM, 'Alert distance', MIN_PROXIMITY_M, MAX_PROXIMITY_M)
       if ('autoScheduleReminders' in p) patch.autoScheduleReminders = Boolean(p.autoScheduleReminders)
       if ('autoPickupCheck' in p) patch.autoPickupCheck = Boolean(p.autoPickupCheck)
       // Where maps open (Settings → General → Map Centre). Empty (null) until verified coordinates are entered.

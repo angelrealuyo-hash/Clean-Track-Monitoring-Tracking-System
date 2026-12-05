@@ -18,7 +18,8 @@ export const defaultSettings = {
   barangayName: barangay.name,
   completionTarget: 90, // % of pickup points that should be collected each run
   simulationIntervalMs: 1000, // how often the demo truck moves
-  autoProximityAlerts: true, // in-app "truck is coming" message per purok
+  autoProximityAlerts: true, // "truck is near your area" message (in-app + email)
+  proximityRadiusM: 500, // alert when the (simulated) truck is this close to the next stop
   autoScheduleReminders: true, // in-app "pickup today" message on pickup days
   autoPickupCheck: true, // in-app "Today's Pick Up Check!" question on pickup days
   // Office number for the Driver app's "Call the Office" button. Empty until

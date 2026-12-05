@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { Route } from 'lucide-react'
+import { Route, Trash2 } from 'lucide-react'
 import Modal from '../../../components/Modal.jsx'
 import Field from '../../../components/Field.jsx'
-import { to12h, to24h } from '../../../utils/format.js'
 
-export default function EditRouteModal({ route, simRunning, onSave, onClose }) {
-  const [form, setForm] = useState({ name: route.name, shortName: route.shortName ?? '', startTime: to24h(route.startTime) })
+// Collection times come from the route's schedules (Collection Schedules
+// card), so there is no separate start time here.
+export default function EditRouteModal({ route, simRunning, deleteBlock, onDelete, onSave, onClose }) {
+  const [form, setForm] = useState({ name: route.name, shortName: route.shortName ?? '' })
   const [errors, setErrors] = useState({})
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }))
 
@@ -13,10 +14,9 @@ export default function EditRouteModal({ route, simRunning, onSave, onClose }) {
     e.preventDefault()
     const errs = {}
     if (form.name.trim().length < 3) errs.name = 'Route name is required.'
-    if (!form.startTime) errs.startTime = 'Start time is required.'
     setErrors(errs)
     if (Object.keys(errs).length) return
-    onSave({ name: form.name.trim(), shortName: form.shortName.trim(), startTime: to12h(form.startTime) })
+    onSave({ name: form.name.trim(), shortName: form.shortName.trim() })
   }
 
   return (
@@ -43,11 +43,19 @@ export default function EditRouteModal({ route, simRunning, onSave, onClose }) {
         <Field label="Short Name" htmlFor="r-short" hint="Optional. Shown on maps and cards; the route name is used when empty.">
           <input id="r-short" className="ct-input" maxLength={40} value={form.shortName} onChange={set('shortName')} />
         </Field>
-        <Field label="Daily Start Time" htmlFor="r-start" required error={errors.startTime}>
-          <input id="r-start" className="ct-input" type="time" value={form.startTime} onChange={set('startTime')} aria-invalid={!!errors.startTime} />
-        </Field>
         {simRunning && (
           <div className="ct-alert ct-alert--warning">Saving restarts the running tracking simulation from the depot.</div>
+        )}
+        {onDelete && (
+          <div className="route-danger">
+            <div>
+              <strong>Delete this route</strong>
+              <small>{deleteBlock ? `Not possible yet: ${deleteBlock}` : 'Removes its pickup points and schedules. Past trips keep their copy.'}</small>
+            </div>
+            <button type="button" className="ct-btn ct-btn--danger" disabled={Boolean(deleteBlock)} onClick={onDelete}>
+              <Trash2 size={15} /> Delete Route
+            </button>
+          </div>
         )}
       </form>
     </Modal>

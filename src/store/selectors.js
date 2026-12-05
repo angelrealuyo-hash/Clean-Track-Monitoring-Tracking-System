@@ -85,7 +85,14 @@ export function notificationsForResident(notifications, resident, routeId) {
     if (n.kind === 'proximity' && resident.prefs?.truckNearby === false) return false
     if (n.kind === 'schedule' && resident.prefs?.scheduleReminders === false) return false
     if (n.residentId) return n.residentId === resident.id
-    if (n.routeId && routeId !== undefined) return n.routeId === routeId
+    // "Truck is near": only residents of the purok the truck is coming to
+    // (zone), and below only those of the truck's route.
+    if (n.kind === 'proximity' && n.zone && n.zone !== resident.purok) return false
+    // A route message: only that route's residents. Without routeId (a resident
+    // screen filtering its own data again) the server already kept only their
+    // route's messages, so it stays. Never fall back to the zone: a route
+    // broadcast's zone is the route NAME, which never equals a purok.
+    if (n.routeId) return routeId === undefined || n.routeId === routeId
     if (n.zone) return n.zone === 'All Puroks' || n.zone === resident.purok
     return true
   })

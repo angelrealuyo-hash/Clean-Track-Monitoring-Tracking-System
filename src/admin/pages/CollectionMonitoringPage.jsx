@@ -67,7 +67,7 @@ function CollectionMonitoringPageContent() {
   const [query, setQuery] = useState('')
   const [purok, setPurok] = useState('all')
   const [status, setStatus] = useState('all')
-  const [selectedId, setSelectedId] = useState(stops[0]?.stop.id ?? null)
+  const [selectedId, setSelectedId] = useState(null) // details open only after a stop is clicked
   const [modal, setModal] = useState(null) // 'missed' | 'clearOne' | 'clearAll' | 'endRun'
   const runOpen = Boolean(run && run.id === data.activeRunId)
 
@@ -179,7 +179,7 @@ function CollectionMonitoringPageContent() {
         </StatCard>
       </section>
 
-      <div className="ct-split">
+      <div className={selected ? 'ct-split' : 'ct-split ct-split--single'}>
         <article className="ct-card">
           <div className="ct-toolbar collection-toolbar">
             <div className="collection-search">
@@ -340,9 +340,7 @@ function CollectionMonitoringPageContent() {
               )}
             </DetailSection>
           </DetailPanel>
-        ) : (
-          <div className="ct-card ct-empty">Select a stop to see details.</div>
-        )}
+        ) : null}
       </div>
 
       <DriverIssuesCard issues={data.driverIssues ?? []} />

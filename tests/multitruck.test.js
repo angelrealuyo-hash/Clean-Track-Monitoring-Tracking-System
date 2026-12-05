@@ -222,16 +222,26 @@ test('residents see only the truck serving their purok; alerts come from that tr
   const fb = await ok(act(res, 'feedback/submit', { willDispose: true }), 'feedback')
   assert.equal(fb.collectionFeedback[0].runId, v.runs[0].id)
 
-  // "Truck is coming": one message per started truck (TRK-01 is paused on its
-  // way, which counts, as before), each only for its own purok.
-  await api.service.tick()
-  await api.service.tick()
+  // "Truck is near": the clock is frozen, so every truck is still at its depot,
+  // about 1 km from its first pickup point: nothing at the default 500 m.
   const adm = await admin()
+  await api.service.tick()
+  assert.equal((await state(adm)).notifications.filter((n) => n.kind === 'proximity').length, 0, 'too far at 500 m')
+  // At 2 km: one alert per truck in an active, moving session. TRK-01 is
+  // paused and its session was ended, so it sends nothing.
+  await ok(act(adm, 'settings/update', { proximityRadiusM: 2000 }), 'alert distance')
+  await api.service.tick()
+  await api.service.tick()
   const near = (await state(adm)).notifications.filter((n) => n.kind === 'proximity')
-  assert.deepEqual(near.map((n) => `${n.truckId}:${n.zone}`).sort(), ['TRK-01:Purok 1', 'TRK-02:Purok 2', 'TRK-03:Purok 3', 'TRK-04:Purok 4', 'TRK-05:Purok 5', 'TRK-06:Purok 6'])
+  const office = near.filter((n) => n.audience === 'admin')
+  assert.ok(office.some((n) => n.truckId === 'TRK-03' && n.key.endsWith(':Purok 3')), 'TRK-03 nearing Purok 3 is recorded for the office')
+  assert.ok(!office.some((n) => n.truckId === 'TRK-01'), 'TRK-01: paused, session ended')
+  assert.equal(new Set(office.map((n) => n.key)).size, office.length, 'one record per trip and area')
+  // Each resident sees only the alert for their own purok's truck.
   const mine = (await state(res)).notifications.filter((n) => n.kind === 'proximity')
-  assert.deepEqual(mine.map((n) => n.truckId), ['TRK-03'])
+  assert.deepEqual(mine.map((n) => `${n.truckId}:${n.zone}`), ['TRK-03:Purok 3'])
   assert.match(mine[0].body, /simulated/i)
+  await ok(act(adm, 'settings/update', { proximityRadiusM: 500 }), 'back to 500 m')
 })
 
 test('trucks, routes, crews and every session survive a server restart', async () => {

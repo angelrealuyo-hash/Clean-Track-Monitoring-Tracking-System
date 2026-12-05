@@ -4,10 +4,73 @@
   gap: 16px;
 }
 
-.routes-progress {
+/* Start and end depot rows: one quiet line, not a pickup point. */
+.routes-depot td {
+  background: #f7f9f8;
+  color: var(--ct-text-muted);
+}
+
+.routes-depot td:first-child {
+  color: var(--ct-text-muted);
+}
+
+.routes-depot strong {
+  color: var(--ct-text);
+  font-weight: 600;
+}
+
+.routes-depot__label {
+  display: inline-block;
+  min-width: 38px;
+  margin-right: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Route panel: one line per collection schedule. */
+.routes-schedule-lines {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.routes-driver {
+  margin-bottom: 8px;
+}
+
+.routes-driver__meta {
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
+}
+
+.routes-residents-note {
+  display: block;
+  color: var(--ct-text-muted);
+}
+
+/* Edit Route: delete sits apart, at the bottom. */
+.route-danger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ct-border, #e3e8e5);
+}
+
+.route-danger small {
+  display: block;
+  color: var(--ct-text-muted);
+  font-size: 12px;
 }
 
 .routes-add {
@@ -278,4 +341,9 @@
 /* Truck picker in the route panel. */
 .routes-truck {
   margin-bottom: 12px;
+}
+
+.route-danger .ct-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }

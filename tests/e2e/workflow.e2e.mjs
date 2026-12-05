@@ -148,10 +148,10 @@ try {
 
   await step('1. Admin creates schedule and route', async () => {
     await nav('Routes & Schedules')
-    check('1-0 Routes list starts short, Show All lists every stop', (await a.locator('table').first().locator('tbody tr').count()) === 5)
-    // The stops card's own "Show All (n)" (the page-header one was removed).
-    await a.getByRole('button', { name: /^Show All \(\d+\)$/ }).first().click()
-    check('1-0b Stops card Show All lists every stop', (await a.locator('table').first().locator('tbody tr').count()) > 5)
+    // A short route lists its whole driving order (depots included) with no "Show All".
+    const allStops = (await serverState()).routes[0].stops.length
+    check('1-0 Routes: a short route lists every stop, start and end depot included', (await a.locator('table').first().locator('tbody tr').count()) === allStops)
+    check('1-0b Routes: no "Show All" on a short route', (await a.getByRole('button', { name: /^Show All \(\d+\)$/ }).count()) === 0)
     await a.getByRole('button', { name: 'Add Pickup Point' }).click()
     await a.fill('#as-name', 'New Corner (demo)')
     await a.selectOption('#as-purok', 'Purok 3')
@@ -551,10 +551,11 @@ try {
   await step('Notifications and email honesty', async () => {
     await nav('Notifications', 'Notifications & Alerts')
     await a.getByRole('button', { name: 'Notify Residents' }).click()
-    await a.selectOption('#b-zone', 'Purok 2')
+    await a.getByRole('dialog').getByText('One purok').click()
+    await a.selectOption('#b-purok', 'Purok 2')
     await a.fill('#b-subject', 'Truck late today')
     await a.fill('#b-message', 'The truck will arrive about 30 minutes late.')
-    await a.getByRole('dialog').getByText('Also email residents').click()
+    await a.getByRole('dialog').getByText('Also email', { exact: true }).click()
     await a.getByRole('dialog').getByRole('button', { name: 'Send Broadcast' }).click()
     check('N1 Outbox: in-app delivered; email "not configured" (not sent)', (await seen(a.locator('tr', { hasText: 'Truck late today' }).getByText('In-app: delivered'))) && (await seen(a.locator('tr', { hasText: 'Truck late today' }).getByText(/not sent \(not configured\)/))))
     await a.getByRole('tab', { name: /Email Log/ }).click()
@@ -567,12 +568,17 @@ try {
     check('N5 Per-person read state saved', await gone(r.locator('article', { hasText: 'Truck late today' }).getByRole('button', { name: 'Mark as read' })))
   })
 
-  await step('Truck-approaching alert (simulated rule)', async () => {
+  await step('Truck-near alert (simulated GPS rule)', async () => {
     await nav('Live Tracking')
     await a.getByRole('button', { name: /Restart|Start Simulation/ }).click()
     await a.waitForTimeout(5000)
     const s = await serverState()
-    check('P1 "Truck is coming" for Purok 1, created by the server', s.notifications.some((n) => n.kind === 'proximity' && n.zone === 'Purok 1'))
+    // "Truck is near" needs an active collection session (a moving demo truck alone sends nothing).
+    const session = s.sessions?.[s.trucks[0]?.id]?.activeRunId
+    check(
+      'P1 "Truck is near" follows the session rule (alert recorded for the active trip, none without one)',
+      session ? s.notifications.some((n) => n.kind === 'proximity' && n.key?.startsWith(`near-office:${session}:`)) : !s.notifications.some((n) => n.kind === 'proximity' && n.time > new Date(Date.now() - 6000).toISOString()),
+    )
     await a.getByRole('button', { name: 'Reset' }).click()
     check('P2 Reset returns the truck to the depot', await seen(a.getByRole('button', { name: 'Start Simulation' })))
   })
@@ -818,7 +824,8 @@ try {
     check('A2 Resident Reports can be filtered by route', (await a.getByRole('combobox', { name: 'Filter by route' }).locator('option', { hasText: 'E2E Route Two' }).count()) === 1)
     await nav('Notifications')
     await a.getByRole('button', { name: /Broadcast|Notify/ }).first().click()
-    check('A3 A broadcast can go to one route', (await a.locator('#b-zone option', { hasText: 'Route: E2E Route Two' }).count()) === 1)
+    await a.getByRole('dialog').getByText('One route').click()
+    check('A3 A broadcast can go to one route', (await a.locator('#b-route option', { hasText: 'E2E Route Two' }).count()) === 1)
     await a.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
   })
 
